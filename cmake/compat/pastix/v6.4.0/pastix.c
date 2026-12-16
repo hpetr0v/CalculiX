@@ -986,7 +986,9 @@ ITG pastix_solve_cp(double *x, ITG *neq,ITG *symmetryflag,ITG *nrhs){
 
 // Invokes pastixFinalize and spmExit which frees everything but the dense LU array and parsec pointer
 void pastix_cleanup(ITG *neq,ITG *symmetryflag){
-    if( redo && !firstIter ) {
+    // free the previous spm and PaStiX instance whenever one exists; with the former
+    // condition (redo && !firstIter) they leaked each time a factorization was reused
+    if( !firstIter && spm != NULL ) {
         if(spm->values == aupastix) spm->values = NULL;
         //if(spm->values == spm->valuesGPU) spm->valuesGPU = NULL;
         if(spm->colptr == icolpastix) spm->colptr = NULL;
@@ -999,7 +1001,7 @@ void pastix_cleanup(ITG *neq,ITG *symmetryflag){
             spm = NULL;
         }
 
-	pastixFinalize( &pastix_data );
+	if( pastix_data != NULL ) pastixFinalize( &pastix_data );
     }
 	
     return;
