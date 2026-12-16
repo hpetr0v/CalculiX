@@ -34,6 +34,7 @@
 #endif
 #ifdef PASTIX
 #include "pastix.h"
+#include "ccx_solver_plugin.h"
 #endif
 
 void linstatic(double *co,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
@@ -512,6 +513,8 @@ void linstatic(double *co,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
       }
       else if(*isolver==8){
 #ifdef PASTIX
+	/* tells a solver plugin that the next factorization belongs to a substructure */
+	ccx_plugin_substructure_next();
 	pastix_factor_main(ad,au,adb,aub,&sigma,icol,irow,neq,nzs,
 			   &symmetryflag,&inputformat,jq,&nzs[2]);
 #else

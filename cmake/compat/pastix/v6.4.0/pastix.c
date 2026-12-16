@@ -31,6 +31,7 @@
 #include <string.h>
 #include "../../../../src/CalculiX.h"
 #include "../../../../src/pastix.h"
+#include "../../../../src/ccx_solver_plugin.h"
 
 /* next 3 lines are for the simulateous use of PARDISO and PaStiX */
 
@@ -342,10 +343,14 @@ void pastix_init(double *ad, double *au, double *adb, double *aub,
     }
 }
 
+// incremented on every CSC conversion: tells whether aupastix still holds the matrix
+// that the solver plugin factorized
+static long plugin_csc_gen = 0;
 void pastix_csc_conversion(double *ad, double *au, double *adb, double *aub, 
 double *sigma,ITG *icol, ITG *irow, 
 		ITG *neq, ITG *nzs, ITG *symmetryflag, ITG *inputformat,
 		ITG *jq, ITG *nzs3){
+    plugin_csc_gen++;
 
 //    FILE *f=fopen("spm_orig.out","w");
 //    fprintf(f,"neq %d\nnnz %d\nnzs3 %d\ninputformat %d\nsymmetryflag %d\n",*neq,*nzs,*nzs3,*inputformat,*symmetryflag);
@@ -600,7 +605,7 @@ double *sigma,ITG *icol, ITG *irow,
             if((nzsTotal * 2 + *neq) > pastix_nnzBound) {
                 // perform the call with PaStiX because pinned memory allocation via CUDA is performed if gpu is activated
 		SFREE(aupastix);
-                if( !firstIter && aupastix == spm->values ) spm->values = NULL;
+                if( spm && !firstIter && aupastix == spm->values ) spm->values = NULL;
     
                 aupastix = malloc(1.1 * sizeof(double) * (nzsTotal * 2 + *neq));
                 pastix_nnzBound = 1.1 * (nzsTotal * 2 + *neq);
@@ -608,14 +613,14 @@ double *sigma,ITG *icol, ITG *irow,
     
             if(irowpastix != NULL ) {
                 SFREE(irowpastix);
-                if( irowpastix == spm->rowptr ) spm->rowptr = NULL;
+                if( spm && irowpastix == spm->rowptr ) spm->rowptr = NULL;
             }
     
             NNEW(irowpastix,ITG,nzsTotal*2+*neq);
     
             if(icolpastix != NULL ) {
                 SFREE(icolpastix);
-                if( icolpastix == spm->colptr ) spm->colptr = NULL;
+                if( spm && icolpastix == spm->colptr ) spm->colptr = NULL;
             }
     
             NNEW(icolpastix,ITG,*neq+1);
@@ -744,7 +749,7 @@ double *sigma,ITG *icol, ITG *irow,
             // allocate memory for the PaStiX arrays and free the old ones if necessary
             if((nzsTotal + *neq) > pastix_nnzBound) {
 		SFREE(aupastix);
-                if( !firstIter && aupastix == spm->values ) spm->values = NULL;
+                if( spm && !firstIter && aupastix == spm->values ) spm->values = NULL;
 
                 aupastix = malloc(1.1 * sizeof(double) * (nzsTotal + *neq));
                 pastix_nnzBound = 1.1 * (nzsTotal + *neq);
@@ -754,14 +759,14 @@ double *sigma,ITG *icol, ITG *irow,
         
             if(irowpastix != NULL ) {
                 SFREE(irowpastix);
-                if(irowpastix == spm->rowptr) spm->rowptr = NULL;
+                if( spm && irowpastix == spm->rowptr ) spm->rowptr = NULL;
             }
         
             NNEW(irowpastix,ITG,nzsTotal+*neq);
  
             if(icolpastix != NULL ) {
                 SFREE(icolpastix);
-                if(icolpastix == spm->colptr) spm->colptr = NULL;
+                if( spm && icolpastix == spm->colptr ) spm->colptr = NULL;
             }
  
             NNEW(icolpastix,ITG,*neq+1);
@@ -849,6 +854,33 @@ double *sigma,ITG *icol, ITG *irow,
 
 
 // PaStiX invocation when the factorization function is called individually
+// solver plugin (CCX_SOLVER_PLUGIN, see src/ccx_solver_plugin.h)
+static ITG plugin_inputformat = 0;   // inputformat of the matrix factorized by the plugin
+static int plugin_keep = 0;          // 1: pastix_cleanup must not release the plugin factorization
+static long plugin_fact_gen = -1;    // plugin_csc_gen of the matrix factorized by the plugin
+// threads for the plugin: the same rule as for PaStiX in pastix_init (MKL_NUM_THREADS, else
+// OMP_NUM_THREADS, else 1; at most CCX_NPROC_EQUATION_SOLVER)
+static int plugin_nthreads(void){
+    int nt = 1, nv; char* e;
+    if((e = getenv("MKL_NUM_THREADS"))) nt = atoi(e);
+    else if((e = getenv("OMP_NUM_THREADS"))) nt = atoi(e);
+    if((e = getenv("CCX_NPROC_EQUATION_SOLVER"))){ nv = atoi(e); if(nv <= nt) nt = nv; }
+    return nt < 1 ? 1 : nt;
+}
+// With a plugin, the reused factorizations (BASIC mode) that stay on PaStiX run on one thread:
+// multithreaded PaStiX is not bit-for-bit reproducible, and eigenvalue results can then change
+// from run to run. CCX_PLUGIN_PASTIX_1THREAD=0 switches this off.
+static int plugin_pastix_1thread(void){
+    static int v = -1;
+    if(v < 0){
+        const char* e = getenv("CCX_PLUGIN_PASTIX_1THREAD");
+        v = (ccx_plugin_get() != NULL && !(e && !strcmp(e,"0"))) ? 1 : 0;
+        if(v) printf(" PaStiX factorizations reused by many solves run on one thread (reproducible);\n"
+                     " CCX_PLUGIN_PASTIX_1THREAD=0 switches this off\n\n");
+    }
+    return v;
+}
+
 void pastix_factor_main_generic(double *ad, double *au, double *adb, double *aub, 
         double *sigma,ITG *icol, ITG *irow, 
 		ITG *neq, ITG *nzs, ITG *symmetryflag, ITG *inputformat,
@@ -866,6 +898,31 @@ void pastix_factor_main_generic(double *ad, double *au, double *adb, double *aub
     
     // invoke PaStiX
     pastix_csc_conversion(ad, au, adb, aub, sigma, icol, irow, neq, nzs, symmetryflag, inputformat, jq, nzs3);
+
+    // solver plugin: factorize once, the following pastix_solve calls go to the plugin
+    const ccx_solver_plugin* plg = ccx_plugin_get();
+    {
+        int sub = ccx_plugin_substructure_take();
+        if( plg != NULL && mode == BASIC ){
+            plg->release();
+            plugin_inputformat = *inputformat;
+            if( *neq > 1 && plg->factor(*neq, (const int64_t*)icolpastix, (const int64_t*)irowpastix,
+                                        aupastix, plugin_nthreads(), sub) == 0 ){
+                modePrev = mode;
+                plugin_fact_gen = plugin_csc_gen;
+                return;
+            }
+        }
+    }
+    if( mode == BASIC && plugin_pastix_1thread() ){
+        pastix_cleanup(neq,symmetryflag);
+        ITG nt_save = nthread_mkl; nthread_mkl = 1;
+        pastix_init(ad, au, adb, aub, sigma, icol, irow, neq, nzs, symmetryflag, inputformat, jq, nzs3);
+        nthread_mkl = nt_save;
+        pastix_factor(ad, au, adb, aub, sigma, icol, irow, neq, nzs, symmetryflag, inputformat, jq, nzs3);
+        return;
+    }
+
     pastix_cleanup(neq,symmetryflag);
     pastix_init(ad, au, adb, aub, sigma, icol, irow, neq, nzs, symmetryflag, inputformat, jq, nzs3);
     pastix_factor(ad, au, adb, aub, sigma, icol, irow, neq, nzs, symmetryflag, inputformat, jq, nzs3);
@@ -963,6 +1020,39 @@ ITG pastix_solve_generic(double *x, ITG *neq,ITG *symmetryflag,ITG *nrhs){
 ITG pastix_solve(double *x, ITG *neq,ITG *symmetryflag,ITG *nrhs){
     mode = BASIC;
     usage = MULTI_SOLVE;
+    const ccx_solver_plugin* plg = ccx_plugin_get();
+    if( plg != NULL && plg->factor_active() ){
+        ITG k, kf = -1;
+        int nt = plugin_nthreads();
+        for(k = 0; k < *nrhs; k++)
+            if( plg->solve_factored(x + k*(*neq), nt) != 0 ){ kf = k; break; }
+        if( kf < 0 ) return 0;
+        if( plugin_csc_gen != plugin_fact_gen ){
+            // the PaStiX CSC arrays already hold another matrix: no refactorization possible,
+            // the plugin keeps its own solutions (with a warning)
+            for(k = kf; k < *nrhs; k++){
+                if( k > kf ) plg->solve_factored(x + k*(*neq), nt);
+                plg->take_last(x + k*(*neq));
+            }
+            return 0;
+        }
+        // plugin failure: refactorize the same matrix with PaStiX and solve the remaining columns
+        printf(" solver plugin failed, refactorizing with PaStiX\n");
+        x += kf*(*neq);
+        ITG nr = *nrhs - kf; nrhs = &nr;
+        plg->release();
+        forceRedo = 1; globDoublePrecision = 1;
+        pastix_cleanup(neq,symmetryflag);
+        {
+            ITG nt_save = nthread_mkl;
+            if( plugin_pastix_1thread() ) nthread_mkl = 1;
+            pastix_init(NULL,NULL,NULL,NULL,NULL,NULL,NULL,neq,NULL,symmetryflag,&plugin_inputformat,NULL,NULL);
+            nthread_mkl = nt_save;
+        }
+        pastix_factor(NULL,NULL,NULL,NULL,NULL,NULL,NULL,neq,NULL,symmetryflag,NULL,NULL,NULL);
+        if( modePrev != mode ) pastix_set_globals(mode);
+        return pastix_solve_generic(x,neq,symmetryflag,nrhs);
+    }
     if( modePrev != mode ) pastix_set_globals(mode);	
     ITG rc = pastix_solve_generic(x,neq,symmetryflag,nrhs);
     return rc;
@@ -986,6 +1076,9 @@ ITG pastix_solve_cp(double *x, ITG *neq,ITG *symmetryflag,ITG *nrhs){
 
 // Invokes pastixFinalize and spmExit which frees everything but the dense LU array and parsec pointer
 void pastix_cleanup(ITG *neq,ITG *symmetryflag){
+    // the plugin factorization belongs to BASIC mode; AS and CP have their own PaStiX instances
+    { const ccx_solver_plugin* plg = ccx_plugin_get();
+      if( plg != NULL && !plugin_keep && mode == BASIC ) plg->release(); }
     // free the previous spm and PaStiX instance whenever one exists; with the former
     // condition (redo && !firstIter) they leaked each time a factorization was reused
     if( !firstIter && spm != NULL ) {
@@ -1072,8 +1165,10 @@ void pastix_main_generic(double *ad, double *au, double *adb, double *aub,
     clock_gettime(CLOCK_MONOTONIC, &stepCscConversionEnd); 
     clock_gettime(CLOCK_MONOTONIC, &stepCleanUpStart); 
     
-    // invoke cleanup
+    // invoke cleanup (a single solve must not release a plugin factorization still in use)
+    plugin_keep = 1;
     pastix_cleanup(neq,symmetryflag);
+    plugin_keep = 0;
     		 
     clock_gettime(CLOCK_MONOTONIC, &stepCleanUpEnd); 
     clock_gettime(CLOCK_MONOTONIC, &stepInitStart); 
@@ -1116,8 +1211,30 @@ void pastix_main_generic(double *ad, double *au, double *adb, double *aub,
         }
     }
 
+    // solver plugin: solve the converted and scaled system; on decline or failure PaStiX continues
+    {
+        const ccx_solver_plugin* plg = ccx_plugin_get();
+        if( plg != NULL && mode == BASIC && *nrhs == 1 && *inputformat != 3 && *neq > 1 ){
+            double pt[4];
+            if( plg->solve(*neq, (const int64_t*)icolpastix, (const int64_t*)irowpastix, aupastix,
+                           b, plugin_nthreads(), pt) == 0 ){
+                // report the plugin times in the usual PaStiX timing lines
+                struct timespec tn; clock_gettime(CLOCK_MONOTONIC, &tn);
+                double now = tn.tv_sec + 1e-9*tn.tv_nsec;
+                #define PLUGIN_TS(ts,v) do{ double v_=(v); (ts).tv_sec=(time_t)v_; (ts).tv_nsec=(long)((v_-(double)(ts).tv_sec)*1e9); }while(0)
+                PLUGIN_TS(stepSolveStart, now - pt[3]);
+                PLUGIN_TS(stepFactorizeEnd, now - pt[3]);
+                PLUGIN_TS(stepFactorizeStart, now - pt[3] - pt[2]);
+                PLUGIN_TS(stepInitEnd, now - pt[3] - pt[2]);
+                #undef PLUGIN_TS
+                forceRedo = 0;
+                goto plugin_done;
+            }
+        }
+    }
+
     //invoke init
-    pastix_init(ad,au,adb,aub,sigma,icol,irow, 
+    pastix_init(ad,au,adb,aub,sigma,icol,irow,
     	 neq,nzs,symmetryflag,inputformat,jq,nzs3);
     	 
     clock_gettime(CLOCK_MONOTONIC, &stepInitEnd); 
@@ -1177,6 +1294,7 @@ void pastix_main_generic(double *ad, double *au, double *adb, double *aub,
 	forceRedo = 0;
     }
 	
+plugin_done:
     clock_gettime(CLOCK_MONOTONIC, &stepSolveEnd); 
     clock_gettime(CLOCK_MONOTONIC, &end);
     

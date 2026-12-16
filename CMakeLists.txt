@@ -99,6 +99,9 @@ else()
   message(STATUS "CalculiX integer size: 32-bit (LP64)")
 endif()
 
+# dlopen for the optional external solver plugin (CCX_SOLVER_PLUGIN, src/ccx_solver_plugin.h)
+target_link_libraries(ccx PUBLIC ${CMAKE_DL_LIBS})
+
 # OpenMP
 find_package(OpenMP REQUIRED)
 target_link_libraries(ccx PUBLIC OpenMP::OpenMP_C OpenMP::OpenMP_Fortran)

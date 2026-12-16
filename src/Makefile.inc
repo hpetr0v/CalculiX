@@ -997,6 +997,7 @@ calcresidual.c \
 calcresidual_em.c \
 calcshapef.c \
 CalculiXstep.c \
+ccx_solver_plugin.c \
 call_external_umat.c \
 call_external_umat_user.c \
 cascade.c \
