@@ -1,3 +1,10 @@
+/* Modified by EAST ELECTRIC SRL (https://github.com/EastElectricSRL), 2026:
+   - 2026-12-16: pastix_cleanup frees the previous spm and PaStiX instance; optional solver plugin (CCX_SOLVER_PLUGIN)
+   - 2026-12-18: PASTIX_MIXED_PRECISION honoured; backward error check of every single solve (CCX_VERIF_ACC),
+                 double precision redo, plugin results checked, leaks on the redo path fixed
+   - 2026-12-19: optional refinement stop at the rounding level (CCX_PASTIX_REFINE_STOP=rounding); plugin solves on a kept
+                 factorization checked; row-wise acceptance rule (CCX_VERIF_RULE) with two warning tiers
+   See CHANGELOG-ccx-ee.md. */
 /* CalculiX - A 3-dimensional finite element program */
 /*Copyright (C) 1998-2005 Guido Dhondt*/
 
@@ -27,6 +34,7 @@
 #include <sys/time.h>
 #include <stdio.h>
 #include <math.h>
+#include <float.h>
 #include <stdlib.h>
 #include <string.h>
 #include "../../../../src/CalculiX.h"
@@ -941,6 +949,114 @@ double *sigma,ITG *icol, ITG *irow,
 }
 
 
+/* Result check (CCX_VERIF_ACC, default 1e-12, 0 = off): backward error ||b - A x||_2 / || |A||x| + |b| ||_2,
+   largest over the right hand sides, on the double precision matrix (CSC, 1-based, general).
+   PaStiX reports success also when its refinement stops at the iteration limit, and ||r||/||b|| says little when
+   |A||x| >> |b| (thin plates, shells). A mixed precision solve above the threshold is redone in double precision;
+   a double precision solve above it gets an explicit warning. A plugin result above it is redone by PaStiX.
+   Limit: a singular system (no supports) can pass with a huge x; that is not detected here. */
+static double ccx_verif_acc = -1, ccx_verif_max = 0;
+static long ccx_verif_note = 0, ccx_verif_nzlast = 0; static double ccx_verif_glob = 0.;   /* two warning tiers: notes, last noise-row count, global measure alone */
+static long ccx_verif_rowsteps = 0, ccx_verif_n = 0, ccx_verif_redo = 0, ccx_verif_warn = 0, ccx_verif_plg = 0, ccx_verif_skip = 0;
+static int ccx_refine_stop = -1;      /* 1: CCX_PASTIX_REFINE_STOP=rounding */
+static long ccx_refine_steps = 0, ccx_refine_solves = 0;
+static void ccx_refine_report(void){
+    printf(" refinement: %ld steps in %ld PaStiX solves, as PaStiX reports them per call (stop: %s)\n", ccx_refine_steps, ccx_refine_solves,
+           ccx_refine_stop == 1 ? "rounding level of A*x, CCX_PASTIX_REFINE_STOP=rounding" : "fixed 1e-12");
+    fflush(stdout);
+}
+static int ccx_refine_mode(void){
+    if( ccx_refine_stop < 0 ){
+        const char* e = getenv("CCX_PASTIX_REFINE_STOP"); ccx_refine_stop = 0;
+        if( e && !strcmp(e, "rounding") ) ccx_refine_stop = 1;
+        else if( e && strcmp(e, "fixed") ) printf(" refinement: CCX_PASTIX_REFINE_STOP=\"%s\" is not known (fixed | rounding); fixed is used\n", e);
+        atexit(ccx_refine_report);
+    }
+    return ccx_refine_stop;
+}
+/* smallest || |A||x| + |b| ||_2 / || b ||_2 of the columns: the level, relative to b, below which the residual is rounding noise */
+static double ccx_round_ratio(const ITG *colptr, const ITG *rowptr, const double *v, const double *x, const double *b, ITG neq, ITG nrhs){
+    double nw, nb, best = 0., *w; ITG i, j, k, c;
+    NNEW(w, double, neq);
+    for(c = 0; c < nrhs; c++){
+        const double *xc = x + c * neq, *bc = b + c * neq;
+        nw = 0.; nb = 0.;
+        for(i = 0; i < neq; i++){ w[i] = fabs(bc[i]); nb += bc[i] * bc[i]; }
+        for(j = 0; j < neq; j++){
+            double xj = fabs(xc[j]); if( xj == 0. ) continue;
+            for(k = colptr[j] - 1; k < colptr[j + 1] - 1; k++) w[rowptr[k] - 1] += fabs(v[k]) * xj;
+        }
+        for(i = 0; i < neq; i++) nw += w[i] * w[i];
+        if( !(nb > 0.) ) continue;                       /* zero column: no demand */
+        if( !(nw == nw) || !(nw < 1e300) ){ best = 0.; break; }
+        { double r = sqrt(nw / nb); if( best == 0. || r < best ) best = r; }   /* the most demanding column decides */
+    }
+    SFREE(w);
+    return best;   /* 0: unknown, keep the fixed target */
+}
+static int ccx_verif_noplugin = 0;   /* >0 during a PaStiX redo: the plugin is not asked again for the same system */
+static void ccx_verif_report(void){
+    printf(" result check: %ld solves checked, %ld mixed precision solves redone in double precision, %ld plugin results redone by PaStiX, %ld kept with a warning, largest backward error %.2e, %ld row-wise refinement steps, %ld to check (row-wise only)\n",
+           ccx_verif_n, ccx_verif_redo, ccx_verif_plg, ccx_verif_warn, ccx_verif_max, ccx_verif_rowsteps, ccx_verif_note);
+    if( ccx_verif_skip > 0 ) printf(" *WARNING: %ld plugin solves could NOT be checked (the host matrix had been replaced); check the results\n", ccx_verif_skip);
+    fflush(stdout);
+}
+static double ccx_verif_threshold(void){
+    if( ccx_verif_acc < 0 ){
+        const char* e = getenv("CCX_VERIF_ACC"); ccx_verif_acc = 1e-12;
+        if( e ){ char* q = NULL; double a = strtod(e, &q);
+            while( q && (*q == ' ' || *q == '\t') ) q++;
+            if( q == e || *q != '\0' || !(a >= 0.) || !(a < 1.) ) printf(" result check: CCX_VERIF_ACC=\"%s\" is not a number in [0, 1); 1e-12 is used\n", e); else ccx_verif_acc = a;
+            if( ccx_verif_acc == 0. ) printf(" *WARNING: the result check of the linear solves is switched off (CCX_VERIF_ACC=0)\n"); }
+        if( ccx_verif_acc > 0 ) atexit(ccx_verif_report);
+    }
+    return ccx_verif_acc;
+}
+/* Row-wise rule: measure = max(global, max_i |r_i| / d_i), d_i = (|A||x|+|b|)_i; for rows at noise level,
+   (|A||x|+|b|)_i <= 1000 eps (||A_i||_1 ||x||_inf + |b_i|), d_i = (|A||x|)_i + ||A_i||_1 ||x||_inf
+   (after Arioli, Demmel, Duff 1989, threshold without the factor n). The global measure alone accepts a solution
+   that is wrong in a soft block next to a stiff block. CCX_VERIF_RULE=global: global measure only (the previous rule). */
+#define CCX_ROWF 2.220446049250313e-13
+static int ccx_verif_rule = -1; static long ccx_verif_noise = 0;
+static void ccx_verif_noise_report(void){ if( ccx_verif_noise > 0 ){ printf(" result check: at most %ld rows per solve at noise level (unknowns below 2e-13 of max|x|): the row-wise rule cannot check those\n", ccx_verif_noise); fflush(stdout); } }
+static int ccx_verif_rows(void){ if( ccx_verif_rule < 0 ){ const char* e = getenv("CCX_VERIF_RULE"); ccx_verif_rule = ( e && !strcmp(e, "global") ) ? 0 : 1;
+    if( !ccx_verif_rule ) printf(" *WARNING: the row-wise acceptance rule is switched off (%s=global); only the global measure is used\n", "CCX_VERIF_RULE"); else atexit(ccx_verif_noise_report); } return ccx_verif_rule; }
+static void ccx_resid(const ITG *colptr, const ITG *rowptr, const double *v, const double *x, const double *b, double *r, ITG neq, ITG nrhs){
+    ITG i, j, k, c;
+    for(c = 0; c < nrhs; c++){
+        const double *xc = x + c * neq, *bc = b + c * neq; double *rc = r + c * neq;
+        for(i = 0; i < neq; i++) rc[i] = bc[i];
+        for(j = 0; j < neq; j++){ double xj = xc[j]; if( xj == 0. ) continue;
+            for(k = colptr[j] - 1; k < colptr[j + 1] - 1; k++) rc[rowptr[k] - 1] -= v[k] * xj; }
+    }
+}
+static double ccx_bwerr(const ITG *colptr, const ITG *rowptr, const double *v, const double *x, const double *b, ITG neq, ITG nrhs){
+    double nr, nw, worst = 0., gw = 0., *r, *w, *an = NULL; ITG i, j, k, c; int rows = ccx_verif_rows();
+    NNEW(r, double, neq); NNEW(w, double, neq);
+    if( rows ){ NNEW(an, double, neq); for(j = 0; j < neq; j++) for(k = colptr[j] - 1; k < colptr[j + 1] - 1; k++) an[rowptr[k] - 1] += fabs(v[k]); }
+    for(c = 0; c < nrhs; c++){
+        double xi = 0., mq = 0.; long nz = 0;
+        const double *xc = x + c * neq, *bc = b + c * neq;
+        nr = 0.; nw = 0.;
+        for(i = 0; i < neq; i++){ r[i] = bc[i]; w[i] = fabs(bc[i]); }
+        for(j = 0; j < neq; j++){
+            double xj = xc[j]; if( xj == 0. ) continue;
+            for(k = colptr[j] - 1; k < colptr[j + 1] - 1; k++){ double a = v[k] * xj; r[rowptr[k] - 1] -= a; w[rowptr[k] - 1] += fabs(a); }
+        }
+        if( rows ) for(i = 0; i < neq; i++) if( fabs(xc[i]) > xi ) xi = fabs(xc[i]);
+        for(i = 0; i < neq; i++){ nr += r[i] * r[i]; nw += w[i] * w[i];
+            if( rows ){ double ab = fabs(bc[i]); int noisy = !( w[i] > CCX_ROWF * (an[i] * xi + ab) ); double d = noisy ? (w[i] - ab) + an[i] * xi : w[i],
+                               q = d > 0. ? fabs(r[i]) / d : ( r[i] == 0. ? 0. : 1e300 ); if( q > mq ) mq = q; if( noisy && fabs(r[i]) > 1e-12 * w[i] ) nz++; } }
+        if( c == 0 || nz > ccx_verif_nzlast ) ccx_verif_nzlast = nz;   /* counted for kept solutions only */
+        { double e = nw > 0. ? sqrt(nr / nw) : sqrt(nr); if( e != e || e > gw ) gw = e; if( e == e && mq > e ) e = mq;
+          if( e != e ){ worst = e; break; }             /* NaN or inf in this column: the whole result fails */
+          if( e > worst ) worst = e; }
+    }
+    SFREE(r); SFREE(w); if( an ) SFREE(an);
+    ccx_verif_glob = gw;   /* the global measure alone */
+    return worst;
+}
+
 // invokes the solve and iterative refinement routines of PaStiX
 ITG pastix_solve_generic(double *x, ITG *neq,ITG *symmetryflag,ITG *nrhs){
     ITG i;
@@ -949,14 +1065,14 @@ ITG pastix_solve_generic(double *x, ITG *neq,ITG *symmetryflag,ITG *nrhs){
     
     // dont call pastix with only one equation, might lead to segfault
     if(spm->n == 1) {
-    	x[0] = x[0] / aupastix[0];
+    	{ ITG c_; for(c_ = 0; c_ < *nrhs; c_++) x[c_] = x[c_] / aupastix[0]; }
     	return 0;
     }
     
     // check whether the RHS consists of only Zeroes and return in that case
     char allZero = 1;
 
-    for(i = 0; i < *neq; i++){
+    for(i = 0; i < (*nrhs) * (*neq); i++){
         if(x[i] != 0){
             allZero = 0;
             break;
@@ -973,17 +1089,83 @@ ITG pastix_solve_generic(double *x, ITG *neq,ITG *symmetryflag,ITG *nrhs){
     //spmScalMat( 1./normA, spm, nrhs, x, spm->nexp );
     memcpy(b, x, sizeof(double) * (*nrhs) * (*neq));
 
-    // solve and refine in one call, check if suitable because of GPU!
-    rc = pastix_task_solve_and_refine( pastix_data, spm->n, *nrhs, (void*)b, spm->n, (void*)x, spm->n );
+    piparm[IPARM_NBITER] = 0;
+    if( ccx_refine_mode() == 1 && spm->values != NULL ){
+        // solve, then refine down to the rounding level of A*x of this system (never below the stock 1e-12 target):
+        // with the fixed target a system that cannot reach 1e-12 runs all IPARM_ITERMAX steps for nothing
+        rc = pastix_task_solve( pastix_data, spm->n, *nrhs, (void*)x, spm->n );
+        if( rc == 0 ){
+            double t = 8. * DBL_EPSILON * ccx_round_ratio((const ITG*)spm->colptr, (const ITG*)spm->rowptr, (const double*)spm->values, x, b, *neq, *nrhs);
+            int loose = ( t > 1e-12 && t < 1. );
+            pdparm[DPARM_EPSILON_REFINEMENT] = loose ? t : 1e-12;
+            rc = pastix_task_refine( pastix_data, spm->n, *nrhs, (void*)b, spm->n, (void*)x, spm->n );
+            if( piparm[IPARM_NBITER] > 0 ) ccx_refine_steps += (long)piparm[IPARM_NBITER];
+            pdparm[DPARM_EPSILON_REFINEMENT] = 1e-12;
+            // the target came from the unrefined solution: if the looser stop left the result above the check, refine to the stock target
+            if( rc == 0 && loose && ccx_verif_threshold() > 0 &&
+                !( ccx_bwerr((const ITG*)spm->colptr, (const ITG*)spm->rowptr, (const double*)spm->values, x, b, *neq, *nrhs) <= ccx_verif_acc ) ){
+                piparm[IPARM_NBITER] = 0;
+                rc = pastix_task_refine( pastix_data, spm->n, *nrhs, (void*)b, spm->n, (void*)x, spm->n );
+                if( piparm[IPARM_NBITER] > 0 ) ccx_refine_steps += (long)piparm[IPARM_NBITER];
+            }
+        }
+    }
+    else{
+        // solve and refine in one call, check if suitable because of GPU!
+        rc = pastix_task_solve_and_refine( pastix_data, spm->n, *nrhs, (void*)b, spm->n, (void*)x, spm->n );
+        if( piparm[IPARM_NBITER] > 0 ) ccx_refine_steps += (long)piparm[IPARM_NBITER];
+    }
+    ccx_refine_solves++;
 
     // check for NaN in the solution
     if( x[0] != x[0] ){
         printf("\nSolution contains NaN!\n\n");
+        SFREE(b);
+        modePrev = mode; firstIter = 0;  /* the factorization exists: pastix_cleanup has to free it before the redo */
         if( noScale ){
             return -1;
         }
         else{
             return -2;
+        }
+    }
+
+    if( ccx_verif_threshold() > 0 && spm->values != NULL ){
+        double be = ccx_bwerr((const ITG*)spm->colptr, (const ITG*)spm->rowptr, (const double*)spm->values, x, b, *neq, *nrhs);
+        ccx_verif_n++; if( be <= ccx_verif_acc && be > ccx_verif_max ) ccx_verif_max = be; if( be <= ccx_verif_acc && ccx_verif_nzlast > ccx_verif_noise ) ccx_verif_noise = ccx_verif_nzlast;
+        if( !(be <= ccx_verif_acc) ){
+            if( !globDoublePrecision ){
+                ccx_verif_redo++;
+                printf(" *WARNING: PaStiX mixed precision result rejected (backward error %.2e > %.0e); redoing in double precision\n", be, ccx_verif_acc);
+                SFREE(b);
+                modePrev = mode; firstIter = 0;
+                return -1;
+            }
+            if( be == be && ccx_verif_rows() ){   /* double precision refinement on the FP64 residual until the rule passes (at most 3 steps, kept only if the measure drops) */
+                int step; ITG q, n2 = (*nrhs) * (*neq); double *d, *xs; NNEW(d, double, n2); NNEW(xs, double, n2);
+                for(step = 0; step < 3 && !(be <= ccx_verif_acc); step++){
+                    double be2;
+                    ccx_resid((const ITG*)spm->colptr, (const ITG*)spm->rowptr, (const double*)spm->values, x, b, d, *neq, *nrhs);
+                    if( pastix_task_solve( pastix_data, spm->n, *nrhs, (void*)d, spm->n ) != 0 ) break;
+                    memcpy(xs, x, sizeof(double) * n2);
+                    for(q = 0; q < n2; q++) x[q] += d[q];
+                    be2 = ccx_bwerr((const ITG*)spm->colptr, (const ITG*)spm->rowptr, (const double*)spm->values, x, b, *neq, *nrhs);
+                    if( !(be2 < be) ){ memcpy(x, xs, sizeof(double) * n2); break; }
+                    be = be2; ccx_verif_rowsteps++;
+                }
+                SFREE(d); SFREE(xs);
+            }
+            if( be == be && be > ccx_verif_max ) ccx_verif_max = be;   /* of the x that is kept */
+            double bg = be;   /* two tiers: only the row-wise measure fails -> a note, not the warning */
+            if( be == be && ccx_verif_rows() ){ ccx_bwerr((const ITG*)spm->colptr, (const ITG*)spm->rowptr, (const double*)spm->values, x, b, *neq, *nrhs); if( ccx_verif_nzlast > ccx_verif_noise ) ccx_verif_noise = ccx_verif_nzlast; if( !(be <= ccx_verif_acc) ) bg = ccx_verif_glob; }
+            if( !(be <= ccx_verif_acc) && bg <= ccx_verif_acc && be <= 1e-6 ){   /* ceiling: above 1e-6 row-wise the warning stays */
+            ccx_verif_note++;
+            printf(" result check: TO CHECK: row-wise backward error %.2e > %.0e in double precision, global measure %.2e below the threshold; result kept (compare with a reference or with the reactions)\n", be, ccx_verif_acc, bg);
+            } else
+            if( !(be <= ccx_verif_acc) ){
+            ccx_verif_warn++; if( !(be == be) ) ccx_verif_max = 1e300;
+            printf(" *WARNING: RESULT NOT VERIFIED: backward error %.2e > %.0e in double precision (very ill-conditioned system); check the results\n", be, ccx_verif_acc);
+            }
         }
     }
 	
@@ -1024,15 +1206,36 @@ ITG pastix_solve(double *x, ITG *neq,ITG *symmetryflag,ITG *nrhs){
     if( plg != NULL && plg->factor_active() ){
         ITG k, kf = -1;
         int nt = plugin_nthreads();
-        for(k = 0; k < *nrhs; k++)
-            if( plg->solve_factored(x + k*(*neq), nt) != 0 ){ kf = k; break; }
+        double acc = ccx_verif_threshold(), *rk = NULL;
+        int chk = ( acc > 0 && plugin_csc_gen == plugin_fact_gen );   /* the host arrays still hold the factorized matrix */
+        if( chk ) NNEW(rk, double, *neq);
+        for(k = 0; k < *nrhs; k++){
+            int prc;
+            if( chk ) memcpy(rk, x + k*(*neq), sizeof(double) * (*neq));
+            prc = plg->solve_factored(x + k*(*neq), nt);
+            if( prc == 0 && chk ){
+                double be = ccx_bwerr(icolpastix, irowpastix, aupastix, x + k*(*neq), rk, *neq, 1);
+                ccx_verif_n++;
+                if( be <= acc ){ if( be > ccx_verif_max ) ccx_verif_max = be; if( ccx_verif_nzlast > ccx_verif_noise ) ccx_verif_noise = ccx_verif_nzlast; }
+                else{
+                    ccx_verif_plg++;
+                    printf(" *WARNING: solver plugin result rejected (backward error %.2e > %.0e); PaStiX solves this system\n", be, acc);
+                    memcpy(x + k*(*neq), rk, sizeof(double) * (*neq));
+                    prc = 1;
+                }
+            }
+            else if( prc == 0 && acc > 0 ) ccx_verif_skip++;
+            if( prc != 0 ){ kf = k; break; }
+        }
+        if( rk ) SFREE(rk);
         if( kf < 0 ) return 0;
         if( plugin_csc_gen != plugin_fact_gen ){
             // the PaStiX CSC arrays already hold another matrix: no refactorization possible,
             // the plugin keeps its own solutions (with a warning)
             for(k = kf; k < *nrhs; k++){
-                if( k > kf ) plg->solve_factored(x + k*(*neq), nt);
+                if( k > kf && plg->solve_factored(x + k*(*neq), nt) == 0 ) continue;
                 plg->take_last(x + k*(*neq));
+                if( ccx_verif_threshold() > 0 ) ccx_verif_skip++;
             }
             return 0;
         }
@@ -1134,6 +1337,13 @@ void pastix_main_generic(double *ad, double *au, double *adb, double *aub,
 
     usage = SINGLE_SOLVE;
 	
+    // PASTIX_MIXED_PRECISION=0: always double precision (default unchanged: mixed precision)
+    { const char* pm = getenv("PASTIX_MIXED_PRECISION");
+      { static int told = 0; if( pm && strcmp(pm, "0") && strcmp(pm, "1") && !told ){ told = 1;
+          printf(" PASTIX_MIXED_PRECISION=\"%s\" is not 0 or 1; %s precision is used\n", pm, *pm == '0' ? "double" : "the default"); } }
+      if( pm && *pm == '0' && !globDoublePrecision ){ if( !firstIter ) forceRedo = 1; globDoublePrecision = 1; stickToDouble = 1; }
+      else if( pm && *pm == '0' ) stickToDouble = 1; }
+
     // use double precision for inputformat 3 like mortar (better perfromance and convergence)
     if( *inputformat == 3 ){
         globDoublePrecision = 1;
@@ -1214,8 +1424,10 @@ void pastix_main_generic(double *ad, double *au, double *adb, double *aub,
     // solver plugin: solve the converted and scaled system; on decline or failure PaStiX continues
     {
         const ccx_solver_plugin* plg = ccx_plugin_get();
-        if( plg != NULL && mode == BASIC && *nrhs == 1 && *inputformat != 3 && *neq > 1 ){
+        if( plg != NULL && !ccx_verif_noplugin && mode == BASIC && *nrhs == 1 && *inputformat != 3 && *neq > 1 ){
             double pt[4];
+            double* bs = NULL;   /* the scaled right hand side the plugin gets: needed for the result check */
+            NNEW(bs, double, *neq); memcpy(bs, b, sizeof(double) * (*neq));
             if( plg->solve(*neq, (const int64_t*)icolpastix, (const int64_t*)irowpastix, aupastix,
                            b, plugin_nthreads(), pt) == 0 ){
                 // report the plugin times in the usual PaStiX timing lines
@@ -1227,9 +1439,22 @@ void pastix_main_generic(double *ad, double *au, double *adb, double *aub,
                 PLUGIN_TS(stepFactorizeStart, now - pt[3] - pt[2]);
                 PLUGIN_TS(stepInitEnd, now - pt[3] - pt[2]);
                 #undef PLUGIN_TS
-                forceRedo = 0;
-                goto plugin_done;
+                // the host checks every plugin result with the same rule as its own solver
+                double be = 0.;
+                if( ccx_verif_threshold() > 0 ){
+                    be = ccx_bwerr(icolpastix, irowpastix, aupastix, b, bs, *neq, 1);
+                    ccx_verif_n++; if( be <= ccx_verif_acc && be > ccx_verif_max ) ccx_verif_max = be; if( be <= ccx_verif_acc && ccx_verif_nzlast > ccx_verif_noise ) ccx_verif_noise = ccx_verif_nzlast;
+                }
+                if( be <= ccx_verif_acc || ccx_verif_acc == 0. ){
+                    SFREE(bs);
+                    forceRedo = 0;
+                    goto plugin_done;
+                }
+                ccx_verif_plg++;
+                printf(" *WARNING: solver plugin result rejected (backward error %.2e > %.0e); PaStiX solves this system\n", be, ccx_verif_acc);
+                memcpy(b, bs, sizeof(double) * (*neq));
             }
+            SFREE(bs);
         }
     }
 
@@ -1265,7 +1490,7 @@ void pastix_main_generic(double *ad, double *au, double *adb, double *aub,
             mixedFailed++;
         	
             // call pastix_main recursively, but now in double precision
-            pastix_main_generic(ad, au, adb, aub, sigma, b, icol, irow, neq, nzs, symmetryflag, inputformat, jq, nzs3, nrhs);
+            ccx_verif_noplugin++; pastix_main_generic(ad, au, adb, aub, sigma, b, icol, irow, neq, nzs, symmetryflag, inputformat, jq, nzs3, nrhs); ccx_verif_noplugin--;
         }
     
         // make sure that we switch to double and do not reuse in the next iteration
@@ -1279,6 +1504,7 @@ void pastix_main_generic(double *ad, double *au, double *adb, double *aub,
         	forceRedo = 1;
         }
         	
+        SFREE(b_backup);
         return;
     }
     else if( rc == -2){
@@ -1288,7 +1514,7 @@ void pastix_main_generic(double *ad, double *au, double *adb, double *aub,
         noScale = 1;
     	
     	// call pastix_main recursively, but now in double precision
-    	pastix_main_generic(ad, au, adb, aub, sigma, b, icol, irow, neq, nzs, symmetryflag, inputformat, jq, nzs3, nrhs);
+    	ccx_verif_noplugin++; pastix_main_generic(ad, au, adb, aub, sigma, b, icol, irow, neq, nzs, symmetryflag, inputformat, jq, nzs3, nrhs); ccx_verif_noplugin--;
     }
     else{
 	forceRedo = 0;
