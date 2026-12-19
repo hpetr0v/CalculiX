@@ -4,6 +4,8 @@
                  double precision redo, plugin results checked, leaks on the redo path fixed
    - 2026-12-19: optional refinement stop at the rounding level (CCX_PASTIX_REFINE_STOP=rounding); plugin solves on a kept
                  factorization checked; row-wise acceptance rule (CCX_VERIF_RULE) with two warning tiers
+   - 2026-12-19 (1.1.0): refinement stop at the rounding level is the default (CCX_PASTIX_REFINE_STOP=fixed restores the fixed
+                 1e-12 target); builds with PaStiX 6.4.0 and 6.5.0; the PaStiX version is printed once per run
    See CHANGELOG-ccx-ee.md. */
 /* CalculiX - A 3-dimensional finite element program */
 /*Copyright (C) 1998-2005 Guido Dhondt*/
@@ -22,7 +24,7 @@
 /* along with this program; if not, write to the Free Software */
 /* Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA. */
 
-/* CalculiX binding for PaStiX v6.4.0 */
+/* CalculiX binding for PaStiX v6.4.0 and v6.5.0 (same API for everything used here) */
 
 #ifdef PASTIX
 
@@ -321,6 +323,11 @@ void pastix_init(double *ad, double *au, double *adb, double *aub,
     
     // initialize pastix
     pastixInit( &pastix_data, MPI_COMM_WORLD, piparm, pdparm );
+#ifdef PASTIX_VERSION_MAJOR
+    { static int ccx_pastix_version_shown = 0;
+      if( !ccx_pastix_version_shown ){ ccx_pastix_version_shown = 1;
+        printf(" PaStiX %d.%d.%d (compiled against)\n", PASTIX_VERSION_MAJOR, PASTIX_VERSION_MINOR, PASTIX_VERSION_MICRO); } }
+#endif
     
     printf("\n");
     spmPrintInfo( spm, stdout );
@@ -958,18 +965,18 @@ double *sigma,ITG *icol, ITG *irow,
 static double ccx_verif_acc = -1, ccx_verif_max = 0;
 static long ccx_verif_note = 0, ccx_verif_nzlast = 0; static double ccx_verif_glob = 0.;   /* two warning tiers: notes, last noise-row count, global measure alone */
 static long ccx_verif_rowsteps = 0, ccx_verif_n = 0, ccx_verif_redo = 0, ccx_verif_warn = 0, ccx_verif_plg = 0, ccx_verif_skip = 0;
-static int ccx_refine_stop = -1;      /* 1: CCX_PASTIX_REFINE_STOP=rounding */
+static int ccx_refine_stop = -1;      /* 1: rounding level (default), 0: fixed 1e-12 (CCX_PASTIX_REFINE_STOP=fixed) */
 static long ccx_refine_steps = 0, ccx_refine_solves = 0;
 static void ccx_refine_report(void){
     printf(" refinement: %ld steps in %ld PaStiX solves, as PaStiX reports them per call (stop: %s)\n", ccx_refine_steps, ccx_refine_solves,
-           ccx_refine_stop == 1 ? "rounding level of A*x, CCX_PASTIX_REFINE_STOP=rounding" : "fixed 1e-12");
+           ccx_refine_stop == 1 ? "rounding level of A*x, default" : "fixed 1e-12, CCX_PASTIX_REFINE_STOP=fixed");
     fflush(stdout);
 }
 static int ccx_refine_mode(void){
     if( ccx_refine_stop < 0 ){
-        const char* e = getenv("CCX_PASTIX_REFINE_STOP"); ccx_refine_stop = 0;
-        if( e && !strcmp(e, "rounding") ) ccx_refine_stop = 1;
-        else if( e && strcmp(e, "fixed") ) printf(" refinement: CCX_PASTIX_REFINE_STOP=\"%s\" is not known (fixed | rounding); fixed is used\n", e);
+        const char* e = getenv("CCX_PASTIX_REFINE_STOP"); ccx_refine_stop = 1;
+        if( e && !strcmp(e, "fixed") ) ccx_refine_stop = 0;
+        else if( e && strcmp(e, "rounding") ) printf(" refinement: CCX_PASTIX_REFINE_STOP=\"%s\" is not known (rounding | fixed); rounding is used\n", e);
         atexit(ccx_refine_report);
     }
     return ccx_refine_stop;
