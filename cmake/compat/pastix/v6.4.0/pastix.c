@@ -6,6 +6,8 @@
                  factorization checked; row-wise acceptance rule (CCX_VERIF_RULE) with two warning tiers
    - 2026-12-19 (1.1.0): refinement stop at the rounding level is the default (CCX_PASTIX_REFINE_STOP=fixed restores the fixed
                  1e-12 target); builds with PaStiX 6.4.0 and 6.5.0; the PaStiX version is printed once per run
+   - 2026-12-21 (1.1.1): plugin solves on a kept factorization stay checked (and PaStiX can refactorize) when another
+                 data set (massless contact, cavity radiation) converts its own matrix in between
    See CHANGELOG-ccx-ee.md. */
 /* CalculiX - A 3-dimensional finite element program */
 /*Copyright (C) 1998-2005 Guido Dhondt*/
@@ -358,14 +360,16 @@ void pastix_init(double *ad, double *au, double *adb, double *aub,
     }
 }
 
-// incremented on every CSC conversion: tells whether aupastix still holds the matrix
-// that the solver plugin factorized
+// incremented on every CSC conversion of the BASIC data set: tells whether the BASIC aupastix still
+// holds the matrix that the solver plugin factorized. The plugin factorization belongs to BASIC mode.
+// The AS and CP data sets (massless contact, cavity radiation) have their own CSC arrays, kept apart
+// by pastix_set_globals: a conversion there does not touch the BASIC matrix and is not counted.
 static long plugin_csc_gen = 0;
 void pastix_csc_conversion(double *ad, double *au, double *adb, double *aub, 
 double *sigma,ITG *icol, ITG *irow, 
 		ITG *neq, ITG *nzs, ITG *symmetryflag, ITG *inputformat,
 		ITG *jq, ITG *nzs3){
-    plugin_csc_gen++;
+    if( mode == BASIC ) plugin_csc_gen++;
 
 //    FILE *f=fopen("spm_orig.out","w");
 //    fprintf(f,"neq %d\nnnz %d\nnzs3 %d\ninputformat %d\nsymmetryflag %d\n",*neq,*nzs,*nzs3,*inputformat,*symmetryflag);
@@ -1212,6 +1216,9 @@ ITG pastix_solve(double *x, ITG *neq,ITG *symmetryflag,ITG *nrhs){
     const ccx_solver_plugin* plg = ccx_plugin_get();
     if( plg != NULL && plg->factor_active() ){
         ITG k, kf = -1;
+        // the BASIC data set first: after a solve of another data set (massless contact, cavity
+        // radiation) the global CSC arrays are not the ones of the matrix the plugin factorized
+        if( modePrev != mode ) pastix_set_globals(mode);
         int nt = plugin_nthreads();
         double acc = ccx_verif_threshold(), *rk = NULL;
         int chk = ( acc > 0 && plugin_csc_gen == plugin_fact_gen );   /* the host arrays still hold the factorized matrix */
@@ -1239,6 +1246,8 @@ ITG pastix_solve(double *x, ITG *neq,ITG *symmetryflag,ITG *nrhs){
         if( plugin_csc_gen != plugin_fact_gen ){
             // the PaStiX CSC arrays already hold another matrix: no refactorization possible,
             // the plugin keeps its own solutions (with a warning)
+            printf(" solver plugin failed and the factorized matrix is no longer held by CalculiX:\n"
+                   " PaStiX cannot refactorize, the plugin is asked for its last solution\n");
             for(k = kf; k < *nrhs; k++){
                 if( k > kf && plg->solve_factored(x + k*(*neq), nt) == 0 ) continue;
                 plg->take_last(x + k*(*neq));
