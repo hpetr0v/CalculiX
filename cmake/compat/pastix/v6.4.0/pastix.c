@@ -8,6 +8,8 @@
                  1e-12 target); builds with PaStiX 6.4.0 and 6.5.0; the PaStiX version is printed once per run
    - 2026-12-21 (1.1.1): plugin solves on a kept factorization stay checked (and PaStiX can refactorize) when another
                  data set (massless contact, cavity radiation) converts its own matrix in between
+   - 2026-12-22 (1.1.2): firstIter is cleared as soon as a PaStiX instance exists, so pastix_cleanup frees it even when
+                 no solve of the data set has completed (one equation, right hand side of zeros, failed first solve)
    See CHANGELOG-ccx-ee.md. */
 /* CalculiX - A 3-dimensional finite element program */
 /*Copyright (C) 1998-2005 Guido Dhondt*/
@@ -325,6 +327,11 @@ void pastix_init(double *ad, double *au, double *adb, double *aub,
     
     // initialize pastix
     pastixInit( &pastix_data, MPI_COMM_WORLD, piparm, pdparm );
+    // from here on a PaStiX instance (with its worker threads) and an spm exist, and pastix_cleanup frees them only
+    // when !firstIter. Clearing firstIter only at the end of a completed solve leaked the instance whenever the data
+    // set had none yet: pastix_solve_generic returns early for one equation and for a right hand side of zeros, and a
+    // first solve can fail; the next pastix_init then made a new instance next to the old one, every time.
+    firstIter = 0;
 #ifdef PASTIX_VERSION_MAJOR
     { static int ccx_pastix_version_shown = 0;
       if( !ccx_pastix_version_shown ){ ccx_pastix_version_shown = 1;
