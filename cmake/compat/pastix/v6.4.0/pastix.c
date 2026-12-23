@@ -10,6 +10,8 @@
                  data set (massless contact, cavity radiation) converts its own matrix in between
    - 2026-12-22 (1.1.2): firstIter is cleared as soon as a PaStiX instance exists, so pastix_cleanup frees it even when
                  no solve of the data set has completed (one equation, right hand side of zeros, failed first solve)
+   - 2026-12-23 (1.1.3): the upper triangle of a merged unsymmetric matrix is read at the right place also when nzs and
+                 nzs3 differ (uncoupled temperature-displacement steps with friction or generic network elements)
    See CHANGELOG-ccx-ee.md. */
 /* CalculiX - A 3-dimensional finite element program */
 /*Copyright (C) 1998-2005 Guido Dhondt*/
@@ -696,12 +698,13 @@ double *sigma,ITG *icol, ITG *irow,
         }
     	
         // copy the upper triangular values to the right position in the CSC
+        // (they start at nzsTotal in the merged matrix, at nzs3 in the matrix of CalculiX)
         #pragma omp parallel for private(j) shared(aupastix)
         for(i=0;i<*neq;i++) {
             ITG k = jqTotal[i] - 1;
     
             for(j=0;j<icol[i];j++) {
-                aupastix[irowPrediction[k] + icolpastix[irow[k]-1] - 1] = au[k+(*symmetryflag == 0 ? 0 : (*nzs == *nzs3 ? nzsTotal : *nzs3))] - (merged != 0 ? 0 : (*sigma == 0.0 ? 0.0 : (*sigma *aub[k+(*symmetryflag == 0 ? 0 : (*nzs == *nzs3 ? nzsTotal : *nzs3))])));
+                aupastix[irowPrediction[k] + icolpastix[irow[k]-1] - 1] = au[k+(*symmetryflag == 0 ? 0 : (merged ? nzsTotal : *nzs3))] - (merged != 0 ? 0 : (*sigma == 0.0 ? 0.0 : (*sigma *aub[k+(*symmetryflag == 0 ? 0 : (merged ? nzsTotal : *nzs3))])));
         	    k++;
         	}
         }
