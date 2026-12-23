@@ -1,6 +1,6 @@
 /* CalculiX - A 3-dimensional finite element program */
 /*Copyright (C) 1998-2005 Guido Dhondt*/
-
+/* Modified by EAST ELECTRIC SRL (https://github.com/EastElectricSRL), 2026-12-23: one line in pastix_csc_conversion, see 1.1.3 in CHANGELOG-ccx-ee.md */
 /* This program is free software; you can redistribute it and/or */
 /* modify it under the terms of the GNU General Public License as*/
 /* published by the Free Software Foundation(version 2);*/
@@ -576,11 +576,12 @@ double *sigma,ITG *icol, ITG *irow,
 		}
 		
 		// copy the upper triangular values to the right position in the CSC
+		// (starting at nzsTotal in the merged matrix, at nzs3 otherwise)
 		#pragma omp parallel for private(j) shared(aupastix)
 		for(i=0;i<*neq;i++){
 			ITG k = jqTotal[i] - 1;
 			for(j=0;j<icol[i];j++){
-    			aupastix[irowPrediction[k] + icolpastix[irow[k]-1] - 1] = au[k+(*symmetryflag == 0 ? 0 : (*nzs == *nzs3 ? nzsTotal : *nzs3))] - (merged != 0 ? 0 : (*sigma == 0.0 ? 0.0 : (*sigma *aub[k+(*symmetryflag == 0 ? 0 : (*nzs == *nzs3 ? nzsTotal : *nzs3))])));
+    			aupastix[irowPrediction[k] + icolpastix[irow[k]-1] - 1] = au[k+(*symmetryflag == 0 ? 0 : (merged ? nzsTotal : *nzs3))] - (merged != 0 ? 0 : (*sigma == 0.0 ? 0.0 : (*sigma *aub[k+(*symmetryflag == 0 ? 0 : (merged ? nzsTotal : *nzs3))])));
 				k++;
 			}
 		}
