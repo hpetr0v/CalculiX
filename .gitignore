@@ -1,0 +1,14 @@
+# CMake build outputs
+/build/
+/build-*/
+
+# Compiled objects and libraries
+*.o
+*.a
+*.so
+*.so.*
+*.mod
+
+# Python cache
+__pycache__/
+*.pyc
