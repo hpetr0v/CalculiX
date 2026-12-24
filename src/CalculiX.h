@@ -4761,8 +4761,8 @@ void FORTRAN(slavintpoints,(ITG *ntie,ITG *itietri,ITG *ipkon,
         ITG *nintpoint,ITG *koncont,double *co,double *vold,double *xo,
         double *yo,double *zo,double *x,double *y,double *z,ITG *nx,
         ITG *ny,ITG *nz,ITG *islavsurf,ITG *imastop,
-        ITG *mi,ITG *ncont,ITG *ipe,ITG *ime,double *pslavsurf,
-        ITG *i,ITG *l,ITG *ntri));
+        ITG *mi,ITG *ipe,ITG *ime,double *pslavsurf,
+        ITG *i,ITG *l,ITG *ntri,ITG *iactiveline,ITG *icovered));
 
 void FORTRAN(smalldist,(double *co,double *distmin,char *lakon,
              ITG *ipkon,ITG *kon,ITG *ne,ITG *ne2d));

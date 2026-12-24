@@ -22,23 +22,26 @@
 !     the opposite master surface. For the slave surface the local
 !     coordinates and the integration weight is stored in pslavsurf
 !
-      subroutine slavintpoints(ntie,itietri,ipkon,kon,lakon,straight,
+      recursive subroutine slavintpoints(ntie,itietri,ipkon,kon,lakon,
+     &     straight,
      &     nintpoint,koncont,co,vold,xo,yo,zo,x,y,z,nx,ny,nz,
-     &     islavsurf,imastop,mi,ncont,ipe,ime,pslavsurf,i,l,ntri)
+     &     islavsurf,imastop,mi,ipe,ime,pslavsurf,i,l,ntri,
+     &     iactiveline,icovered)
 !
 !     Author: Li, Yang; Rakotonanahary, Samoela; Sitzmann,Saskia
 !
       implicit none
 !
+      logical covered
       character*8 lakon(*)
 !     
-      integer ntie,nintpoint,imastop(3,*),ncont,itietri(2,ntie),
+      integer ntie,nintpoint,imastop(3,*),itietri(2,ntie),
      &     ipkon(*),kon(*),koncont(4,*),node,neigh(10),iflag,kneigh,i,
      &     j,k,l,ii,itri,nx(*),ny(*),nz(*),nelemm,jfacem,
      &     indexe,nopesm,nope,islavsurf(2,*),ifaces,nelems,jfaces,mi(*),
      &     m,nopes,konl(20),id,maface(8),nmaface,
-     &     line,iactiveline(2,3*ncont),
-     &     icovered(3*ncont),nactiveline,ipe(*),ime(4,*),k1,j1,
+     &     line,iactiveline(2,3*ntri),
+     &     icovered(ntri),nactiveline,ipe(*),ime(4,*),k1,j1,
      &     ncovered,ntri,nintpfirst,nodem(8),nodepg(8),
      &     il,nodel,getnodel,ifacem,idummy,nopem,npg,k2,j2
 !     
@@ -277,7 +280,9 @@
 !        add master element to covered stack
 !
          call nident(icovered,ifacem,ncovered,id)
-         if((id.ne.0).and.(icovered(id).eq.ifacem)) then
+         covered=.false.
+         if(id.gt.0) covered=icovered(id).eq.ifacem
+         if(covered) then
 !
 !     master element was already treated
 !
@@ -538,8 +543,8 @@
 !     retrieving all triangles by neighborhood search
 !     
       do
-         line=iactiveline(1,1)
          if(nactiveline.eq.0) exit
+         line=iactiveline(1,1)
          if(koncont(4,ime(2,line)).eq.iactiveline(2,1)) then
             itri=imastop(ime(3,line),ime(2,line))
          else
@@ -569,7 +574,9 @@
 !     add master element to covered stack
 !     
          call nident(icovered,ifacem,ncovered,id)
-         if((id.gt.0).and.(icovered(id).eq.ifacem)) then
+         covered=.false.
+         if(id.gt.0) covered=icovered(id).eq.ifacem
+         if(covered) then
 !
 !     master element was already treated
 !

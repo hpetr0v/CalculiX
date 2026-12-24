@@ -108,9 +108,7 @@
         endif
         oldactive=.false.
         call nidentk(iactiveline,indexline,nactiveline,id,itwo)
-        if((id.gt.0).and.(iactiveline(1,id).eq.indexline)) then
-          oldactive=.true.
-        endif    
+        if(id.gt.0) oldactive=iactiveline(1,id).eq.indexline
         if(oldactive) then
           nactiveline=nactiveline-1
           do ii=id,nactiveline
