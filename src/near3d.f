@@ -24,14 +24,13 @@
       implicit none
 !
       integer n,nx(n),ny(n),nz(n),ir(k+6),nr,neighbor(k),kflag,iflag,
-     &  i,j,k,m,id,idx,idy,idz,eight,node,l
+     &  i,j,k,m,id,idx,idy,idz,node,l
 !
       real*8 x(n),y(n),z(n),xo(n),yo(n),zo(n),xp,yp,zp,r(k+6),xr,yr,
-     &  zr,c(8),dd,xw,xe,ys,yn,zb,zt,sqrt_rmaxini
+     &  zr,cmin,dd,xw,xe,ys,yn,zb,zt,sqrt_rmaxini
 !
       iflag=1
       kflag=2
-      eight=8
 !
       if(k.gt.n) then
          k=n
@@ -180,16 +179,9 @@
 !
 !        check the corners of the box
 !
-         c(1)=xe*xe+yn*yn+zb*zb
-         c(2)=xw*xw+yn*yn+zb*zb
-         c(3)=xw*xw+ys*ys+zb*zb
-         c(4)=xe*xe+ys*ys+zb*zb
-         c(5)=xe*xe+yn*yn+zt*zt
-         c(6)=xw*xw+yn*yn+zt*zt
-         c(7)=xw*xw+ys*ys+zt*zt
-         c(8)=xe*xe+ys*ys+zt*zt
-         call insertsortd(c,eight)
-c         call dsort(c,idummy,eight,iflag)
+         cmin=min(xw*xw,xe*xe)+
+     &        min(ys*ys,yn*yn)+
+     &        min(zb*zb,zt*zt)
 !
 !        check for new entries
 !
@@ -211,7 +203,7 @@ c         call dsort(c,idummy,eight,iflag)
                enddo loop
             endif
          endif
-         if(c(1).ge.r(k)) exit
+         if(cmin.ge.r(k)) exit
 !
          i=i+1
 !
