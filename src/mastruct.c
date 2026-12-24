@@ -16,16 +16,54 @@
 /*     Foundation, Inc., 675 Mass Ave, Cambridge, MA 02139, USA.         */
 
 #include <stdlib.h>
+#include <limits.h>
+#include <stdint.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <pthread.h>
-#include "CalculiX.h"
+#include "mastructpairs.h"
 
 #define min(a,b) ((a) <= (b) ? (a) : (b))
 #define max(a,b) ((a) >= (b) ? (a) : (b))
 
-static ITG *neq1,*irow1,*mast11,*jq1,kflag1,num_cpus;
+static ITG ncolumns1,*irow1,*mast11,*jq1,kflag1,num_cpus;
+
+#ifdef INTSIZE64
+#define MASTRUCT_ITG_MAX LLONG_MAX
+#else
+#define MASTRUCT_ITG_MAX INT_MAX
+#endif
+
+static void mastruct_overflow(void){
+  fprintf(stderr," *ERROR in mastruct: matrix structure exceeds index capacity\n");
+  exit(16);
+}
+
+static ITG mastruct_entry_limit(void){
+  /* jq stores a one-based end pointer, including for the final column. */
+  return min((uintmax_t)MASTRUCT_ITG_MAX-1,SIZE_MAX/sizeof(ITG));
+}
+
+static ITG *mastruct_resize(ITG *buffer,ITG count){
+  RENEW(buffer,ITG,(size_t)count);
+  if(count>0 && buffer==NULL){
+    fprintf(stderr," *ERROR in mastruct: cannot allocate matrix structure\n");
+    exit(16);
+  }
+  return buffer;
+}
+
+void mastruct_grow_pairs(MastructPairs *pairs){
+  ITG limit=mastruct_entry_limit();
+  if(pairs->capacity==limit) mastruct_overflow();
+
+  ITG extra=max(1,pairs->capacity/10);
+  ITG capacity=pairs->capacity+min(extra,limit-pairs->capacity);
+  pairs->rows=mastruct_resize(pairs->rows,capacity);
+  pairs->columns=mastruct_resize(pairs->columns,capacity);
+  pairs->capacity=capacity;
+}
 
 void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
 	      ITG *nodeboun, ITG *ndirboun, ITG *nboun, ITG *ipompc,
@@ -43,9 +81,9 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
   char lakonl[2]=" \0";
 
   ITG i,j,k,l,jj,ll,id,index,jdof1,jdof2,idof1,idof2,mpc1,mpc2,id1,id2,
-    ist1,ist2,node1,node2,nmast,ifree,icalcnactdof,
-    index1,index2,m,node,nzs_,ist,kflag,indexe,nope,*mast1=NULL,
-    *irow=NULL,icolumn,nmastboun,mt=mi[1]+1,*next=NULL,nopeold=0,
+    ist1,ist2,node1,node2,nmast,icalcnactdof,
+    index1,index2,m,node,ist,kflag,indexe,nope,
+    *irow=NULL,icolumn,mt,nopeold=0,
     indexeold,identical,jstart,iatleastonenonzero,idof,ndof,*ithread=NULL;
 
   /* variables for multithreading procedure */
@@ -99,10 +137,22 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
   /* the indices in the comments follow FORTRAN convention, i.e. the
      fields start with 1 */
 
-  mast1=*mast1p;
+  MastructPairs pairs={.rows=*mast1p,.counts=ipointer,.capacity=nzs[1]};
+  if(mi[1]<0 || mi[1]==MASTRUCT_ITG_MAX ||
+     *nboun<0 || *nboun>MASTRUCT_ITG_MAX/2 ||
+     *nmpc<0 || *nmpc>MASTRUCT_ITG_MAX/2)
+    mastruct_overflow();
+  mt=mi[1]+1;
+  if(*nk<0 || *nk>(MASTRUCT_ITG_MAX-1)/mt ||
+     (uintmax_t)*nk>(SIZE_MAX/sizeof(ITG)-1)/(size_t)mt ||
+     pairs.capacity<0 || pairs.capacity>mastruct_entry_limit())
+    mastruct_overflow();
   irow=*irowp;
 
   kflag=1;
+
+  int boundary=(*nmethod==2)||((*nmethod==4)&&(*iperturb<=1))||
+    ((*nmethod>=5)&&(*nmethod<=7));
 
   /* determining nactdof (only at start of step or if MPC's
      changed */
@@ -141,9 +191,8 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
 	    /* substructure (superelement) 
 	       only for mechanical isothermal calculations */
 	  
-	    mastructread(ipompc,nodempc,nmpc,nactdof,jq,&mast1,neq,ipointer,
-			 &nzs_,nmethod,iperturb,mi,&next,&ifree,&i,ielmat,
-			 matname,&icalcnactdof);
+	    mastructread(ipompc,nodempc,nmpc,nactdof,neq,nmethod,iperturb,
+                       mi,&pairs,&i,ielmat,matname,&icalcnactdof);
 	    continue;
 	  }
 	}
@@ -316,7 +365,8 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
 	}
       }
     }
-    if((*nmethod==2)||((*nmethod==4)&&(*iperturb<=1))||((*nmethod>=5)&&(*nmethod<=7))){
+    if(boundary){
+      if(*nboun>MASTRUCT_ITG_MAX-neq[1]) mastruct_overflow();
       neq[2]=neq[1]+*nboun;
     }
     else{neq[2]=neq[1];}
@@ -324,26 +374,10 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
   
   /* determining the subdiagonal nonzeros in the stiffness/mass matrix */
 
-  ifree=0;
-  nzs_=nzs[1];
-  NNEW(next,ITG,nzs_);
-
-  /* determining the position of each nonzero matrix element in
-     the SUBdiagonal matrix (excluding diagonal): x-elements on
-     the left of the vertical line */
-
-  //               |x x x
-  //        x      |x x x
-  //        x x    |x x x
-  //        x x x  |x x x
-
-  /*   mast1(ipointer(i)) = first nonzero row in column i
-       next(ipointer(i))  points to further nonzero elements in 
-       column i */
-      
-  for(i=0;i<4**nk;++i){
-    ipointer[i]=0;
-  }
+  ITG ncolumns=boundary ? neq[2] : neq[1];
+  if(ncolumns<neq[1] || ncolumns<0 || ncolumns>mt**nk) mastruct_overflow();
+  pairs.columns=mastruct_resize(NULL,pairs.capacity);
+  if(ncolumns>0) memset(ipointer,0,(size_t)ncolumns*sizeof(ITG));
 
   /* mechanical entries */
     
@@ -372,9 +406,8 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
 	  /* substructure (superelement) 
              only for mechanical isothermal calculations */
 	  
-	  mastructread(ipompc,nodempc,nmpc,nactdof,jq,&mast1,neq,ipointer,
-		       &nzs_,nmethod,iperturb,mi,&next,&ifree,&i,ielmat,
-		       matname,&icalcnactdof);
+	  mastructread(ipompc,nodempc,nmpc,nactdof,neq,nmethod,iperturb,
+                       mi,&pairs,&i,ielmat,matname,&icalcnactdof);
 	  continue;
 	}
       }
@@ -429,7 +462,7 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
 	  /* check whether one of the DOF belongs to a SPC or MPC */
 	  
 	  if((jdof1>0)&&(jdof2>0)){
-	    insert(ipointer,&mast1,&next,&jdof1,&jdof2,&ifree,&nzs_);
+	    mastruct_pair(&pairs,jdof1,jdof2);
 	  }
 	  else if((jdof1>0)||(jdof2>0)){
 	    
@@ -456,7 +489,7 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
 		while(1){
 		  idof2=nactdof[mt*(nodempc[3*index-3]-1)+nodempc[3*index-2]];
 		  if(idof2>0){
-		    insert(ipointer,&mast1,&next,&idof1,&idof2,&ifree,&nzs_);
+		    mastruct_pair(&pairs,idof1,idof2);
 
 	    /* boundary stiffness coefficients (for frequency
 	       and modal dynamic calculations) : x-elements
@@ -470,7 +503,7 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
 		  }else if(idof2==2*(idof2/2)){
 		    if((*nmethod==2)||((*nmethod==4)&&(*iperturb<=1))||((*nmethod>=5)&&(*nmethod<=7))){
 		      icolumn=neq[1]-idof2/2;
-		      insertfreq(ipointer,&mast1,&next,&idof1,&icolumn,&ifree,&nzs_);
+		      mastruct_append(&pairs,idof1,icolumn-1);
 		    }
 		  }
 		  index=nodempc[3*index-1];
@@ -493,7 +526,7 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
 
 	    if((*nmethod==2)||((*nmethod==4)&&(*iperturb<=1))||((*nmethod>=5)&&(*nmethod<=7))){
 	      icolumn=neq[1]-idof2/2;
-	      insertfreq(ipointer,&mast1,&next,&idof1,&icolumn,&ifree,&nzs_);
+	      mastruct_append(&pairs,idof1,icolumn-1);
 	    }
 	  }
 	  
@@ -522,7 +555,7 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
 		  while(1){
 		    idof2=nactdof[mt*(nodempc[3*index2-3]-1)+nodempc[3*index2-2]];
 		    if((idof1>0)&&(idof2>0)){
-		      insert(ipointer,&mast1,&next,&idof1,&idof2,&ifree,&nzs_);
+		      mastruct_pair(&pairs,idof1,idof2);
 
 	    /* boundary stiffness coefficients (for frequency
 	       and modal dynamic calculations) : x-elements
@@ -536,12 +569,12 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
 		    }else if((idof1>0)&&(idof2==2*(idof2/2))){
 		      if((*nmethod==2)||((*nmethod==4)&&(*iperturb<=1))||((*nmethod>=5)&&(*nmethod<=7))){
 			icolumn=neq[1]-idof2/2;
-			insertfreq(ipointer,&mast1,&next,&idof1,&icolumn,&ifree,&nzs_);
+			mastruct_append(&pairs,idof1,icolumn-1);
 		      }
 		    }else if ((idof2>0)&&(idof1==2*(idof1/2))){
 		      if((*nmethod==2)||((*nmethod==4)&&(*iperturb<=1))||((*nmethod>=5)&&(*nmethod<=7))){
 			icolumn=neq[1]-idof1/2;
-			insertfreq(ipointer,&mast1,&next,&idof2,&icolumn,&ifree,&nzs_);
+			mastruct_append(&pairs,idof2,icolumn-1);
 		      }
 		    }
 		    index2=nodempc[3*index2-1];
@@ -571,7 +604,7 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
 		  while(1){
 		    idof2=nactdof[mt*(nodempc[3*index2-3]-1)+nodempc[3*index2-2]];
 		    if((idof1>0)&&(idof2>0)){
-		      insert(ipointer,&mast1,&next,&idof1,&idof2,&ifree,&nzs_);
+		      mastruct_pair(&pairs,idof1,idof2);
 
 	    /* boundary stiffness coefficients (for frequency
 	       and modal dynamic calculations) : x-elements
@@ -585,12 +618,12 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
 		    }else if((idof1>0)&&(idof2==2*(idof2/2))){
 		      if((*nmethod==2)||((*nmethod==4)&&(*iperturb<=1))||((*nmethod>=5)&&(*nmethod<=7))){
 			icolumn=neq[1]-idof2/2;
-			insertfreq(ipointer,&mast1,&next,&idof1,&icolumn,&ifree,&nzs_);
+			mastruct_append(&pairs,idof1,icolumn-1);
 		      }
 		    }else if ((idof2>0)&&(idof1==2*(idof1/2))){
 		      if((*nmethod==2)||((*nmethod==4)&&(*iperturb<=1))||((*nmethod>=5)&&(*nmethod<=7))){
 			icolumn=neq[1]-idof1/2;
-			insertfreq(ipointer,&mast1,&next,&idof2,&icolumn,&ifree,&nzs_);
+			mastruct_append(&pairs,idof2,icolumn-1);
 		      }
 		    }
 		    index2=nodempc[3*index2-1];
@@ -669,7 +702,7 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
 	  /* check whether one of the DOF belongs to a SPC or MPC */
 	  
 	  if((jdof1>0)&&(jdof2>0)){
-	    insert(ipointer,&mast1,&next,&jdof1,&jdof2,&ifree,&nzs_);
+	    mastruct_pair(&pairs,jdof1,jdof2);
 	  }
 	  else if((jdof1>0)||(jdof2>0)){
 	    
@@ -696,7 +729,7 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
 		while(1){
 		  idof2=nactdof[mt*(nodempc[3*index-3]-1)+nodempc[3*index-2]];
 		  if(idof2>0){
-		    insert(ipointer,&mast1,&next,&idof1,&idof2,&ifree,&nzs_);
+		    mastruct_pair(&pairs,idof1,idof2);
 		  }
 		  index=nodempc[3*index-1];
 		  if(index==0) break;
@@ -712,7 +745,7 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
 
 	    if((*nmethod==2)||((*nmethod==4)&&(*iperturb<=1))||((*nmethod>=5)&&(*nmethod<=7))){
 	      icolumn=neq[1]-idof2/2;
-	      insertfreq(ipointer,&mast1,&next,&idof1,&icolumn,&ifree,&nzs_);
+	      mastruct_append(&pairs,idof1,icolumn-1);
 	    }
 
 	  }
@@ -742,7 +775,7 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
 		  while(1){
 		    idof2=nactdof[mt*(nodempc[3*index2-3]-1)+nodempc[3*index2-2]];
 		    if((idof1>0)&&(idof2>0)){
-		      insert(ipointer,&mast1,&next,&idof1,&idof2,&ifree,&nzs_);}
+		      mastruct_pair(&pairs,idof1,idof2);}
 		    index2=nodempc[3*index2-1];
 		    if(index2==0) break;
 		  }
@@ -770,7 +803,7 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
 		  while(1){
 		    idof2=nactdof[mt*(nodempc[3*index2-3]-1)+nodempc[3*index2-2]];
 		    if((idof1>0)&&(idof2>0)){
-		      insert(ipointer,&mast1,&next,&idof1,&idof2,&ifree,&nzs_);}
+		      mastruct_pair(&pairs,idof1,idof2);}
 		    index2=nodempc[3*index2-1];
 		    if(index2==0) break;
 		  }
@@ -797,49 +830,45 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
        - jq(i)= location in field irow of the first SUBdiagonal
        nonzero in column i  */
 
-  /* subdiagonal elements of the regular stiffness/mass matrices
-     (marked by X underneath) */ 
-
-  //               |x x x
-  //        X      |x x x
-  //        X X    |x x x
-  //        X X X  |x x x
-
-  RENEW(irow,ITG,ifree);
-  nmast=0;
+  irow=mastruct_resize(irow,pairs.used);
   jq[0]=1;
-  for(i=0;i<neq[1];i++){
-    index=ipointer[i];
-    do{
-      if(index==0) break;
-      irow[nmast++]=mast1[index-1];
-      index=next[index-1];
-    }while(1);
-    jq[i+1]=nmast+1;
+  for(i=0;i<ncolumns;i++){
+    jq[i+1]=jq[i]+ipointer[i];
+    ipointer[i]=jq[i]-1;
   }
+  /* Traverse entries backwards to reproduce head-first list order. */
+  for(i=pairs.used;i>0;){
+    --i;
+    irow[ipointer[pairs.columns[i]]++]=pairs.rows[i];
+  }
+  SFREE(pairs.columns);
 
   /* sorting the row numbers within each column */
   
-  if(neq[1]<num_cpus) num_cpus=neq[1];
-  
-  printf(" Using up to %" ITGFORMAT " cpu(s) for setting up the structure of the matrix.\n\n", num_cpus);
-  
-  pthread_t tid[num_cpus];
+  if(ncolumns>0){
+    if(ncolumns<num_cpus) num_cpus=ncolumns;
 
-  neq1=neq;irow1=irow;mast11=mast1;jq1=jq;kflag1=kflag;
-	  
-  NNEW(ithread,ITG,num_cpus);
-  for(i=0; i<num_cpus; i++)  {
-    ithread[i]=i;
-    pthread_create(&tid[i], NULL, (void *)sortingmt, (void *)&ithread[i]);
+    printf(" Using up to %" ITGFORMAT " cpu(s) for setting up the structure of the matrix.\n\n", num_cpus);
+
+    pthread_t tid[num_cpus];
+
+    ncolumns1=ncolumns;irow1=irow;mast11=pairs.rows;jq1=jq;kflag1=kflag;
+
+    NNEW(ithread,ITG,num_cpus);
+    for(i=0; i<num_cpus; i++)  {
+      ithread[i]=i;
+      pthread_create(&tid[i], NULL, (void *)sortingmt, (void *)&ithread[i]);
+    }
+    for(i=0; i<num_cpus; i++)  pthread_join(tid[i], NULL);
+    SFREE(ithread);
+
   }
-  for(i=0; i<num_cpus; i++)  pthread_join(tid[i], NULL);
-  SFREE(ithread);
 
-  /* removing duplicate entries */
+  /* Compact regular and boundary columns together. jq[i+1] still
+     marks the raw end of column i when jq[i] becomes its packed start. */
 
   nmast=0;
-  for(i=0;i<neq[1];i++){
+  for(i=0;i<ncolumns;i++){
     jstart=nmast+1;
     if(jq[i+1]-jq[i]>0){
       irow[nmast++]=irow[jq[i]-1];
@@ -850,9 +879,9 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
     }
     jq[i]=jstart;
   }
-  jq[neq[1]]=nmast+1;
+  jq[ncolumns]=nmast+1;
 
-  for(i=0;i<neq[1];i++){
+  for(i=0;i<ncolumns;i++){
     icol[i]=jq[i+1]-jq[i];
   }
 
@@ -861,6 +890,7 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
   else{
     nzs[0]=jq[neq[0]]-1;}
   nzs[1]=jq[neq[1]]-1;
+  nzs[2]=nmast;
 
   /* summary */
 
@@ -868,79 +898,11 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
     printf(" number of equations\n");
     printf(" %" ITGFORMAT "\n",neq[1]);
     printf(" number of nonzero lower triangular matrix elements\n");
-    printf(" %" ITGFORMAT "\n",nmast);
+    printf(" %" ITGFORMAT "\n",nzs[1]);
     printf("\n");
   }
 
-  /* determining irow, jq and icol for the boundary stiffness matrix (only
-     for frequency and modal dynamic calculations) 
-     (entries marked by X underneath) */
-
-  //               |X X X
-  //        x      |X X X
-  //        x x    |X X X
-  //        x x x  |X X X
-
-  if((*nmethod==2)||((*nmethod==4)&&(*iperturb<=1))||((*nmethod>=5)&&(*nmethod<=7))){
-
-    nmastboun=nmast;
-    for(i=neq[1];i<neq[2];i++){
-      index=ipointer[i];
-      do{
-	if(index==0) break;
-	irow[nmastboun++]=mast1[index-1];
-	index=next[index-1];
-      }while(1);
-      jq[i+1]=nmastboun+1;
-    }
-
-    /* sorting the row numbers within each column */
-  
-    if((neq[2]-neq[1])<num_cpus) num_cpus=neq[2]-neq[1];
-
-    printf(" Using up to %" ITGFORMAT " cpu(s) for setting up the structure of the matrix.\n\n", num_cpus);
-  
-    pthread_t tid[num_cpus];
-
-    neq1=neq;irow1=irow;mast11=mast1;jq1=jq;kflag1=kflag;
-	  
-    NNEW(ithread,ITG,num_cpus);
-    for(i=0; i<num_cpus; i++)  {
-      ithread[i]=i;
-      pthread_create(&tid[i], NULL, (void *)sortingfreqmt, (void *)&ithread[i]);
-    }
-    for(i=0; i<num_cpus; i++)  pthread_join(tid[i], NULL);
-    SFREE(ithread);
-
-    /* removing duplicate entries */
-
-    nmastboun=nmast;
-    for(i=neq[1];i<neq[2];i++){
-      jstart=nmastboun+1;
-      if(jq[i+1]-jq[i]>0){
-	irow[nmastboun++]=irow[jq[i]-1];
-	for(j=jq[i];j<jq[i+1]-1;j++){
-	  if(irow[j]==irow[nmastboun-1])continue;
-	  irow[nmastboun++]=irow[j];
-	}
-      }
-      jq[i]=jstart;
-    }
-    jq[neq[2]]=nmastboun+1;
-	
-    for(i=neq[1];i<neq[2];i++){
-      icol[i]=jq[i+1]-jq[i];
-    }
-
-    /* number of nonzero's in the boundary part*/
-
-    nzs[2]=jq[neq[2]]-1;
-  }
-  else{nzs[2]=nzs[1];}
-
-  SFREE(next);
-
-  *mast1p=mast1;
+  *mast1p=pairs.rows;
   *irowp=irow;
 
   return;
@@ -951,33 +913,10 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
 
 void *sortingmt(ITG *i){
 
-  ITG neqa,neqb,neqdelta,j,isize;
-    
-  neqdelta=(ITG)ceil(neq1[1]/(double)num_cpus);
-  neqa=*i*neqdelta;
-  neqb=neqa+neqdelta;
-  if(neqb>neq1[1]) neqb=neq1[1];
-
-  for(j=neqa;j<neqb;++j){
-    if(jq1[j+1]-jq1[j]>0){
-      isize=jq1[j+1]-jq1[j];
-      FORTRAN(isortii,(&irow1[jq1[j]-1],&mast11[jq1[j]-1],&isize,&kflag1));
-    }
-  }
-  
-  return NULL;
-}
-
-/* sorting the row entries in each column */
-
-void *sortingfreqmt(ITG *i){
-
-  ITG neqa,neqb,neqdelta,j,isize;
-    
-  neqdelta=(ITG)ceil((neq1[2]-neq1[1])/(double)num_cpus);
-  neqa=*i*neqdelta+neq1[1];
-  neqb=neqa+neqdelta;
-  if(neqb>neq1[2]) neqb=neq1[2];
+  ITG width=ncolumns1/num_cpus,extra=ncolumns1%num_cpus;
+  ITG neqa=*i*width+min(*i,extra);
+  ITG neqb=neqa+width+(*i<extra);
+  ITG j,isize;
 
   for(j=neqa;j<neqb;++j){
     if(jq1[j+1]-jq1[j]>0){

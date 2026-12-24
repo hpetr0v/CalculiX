@@ -20,13 +20,12 @@
 #include <stdio.h>
 #include <string.h>
 #include <pthread.h>
-#include "CalculiX.h"
+#include "mastructpairs.h"
 
 void mastructread(ITG *ipompc,ITG *nodempc,ITG *nmpc,ITG *nactdof,
-		  ITG *jq,ITG **mast1p,ITG *neq,ITG *ipointer, ITG *nzs_, 
-		  ITG *nmethod,ITG *iperturb,ITG *mi,ITG **nextp,
-		  ITG *ifree,ITG *i,ITG *ielmat,char *matname,
-		  ITG *icalcnactdof){
+                  ITG *neq,ITG *nmethod,ITG *iperturb,ITG *mi,
+                  MastructPairs *pairs,ITG *i,ITG *ielmat,char *matname,
+                  ITG *icalcnactdof){
 
   /* reading stiffness and/or mass matrix of substructure
      (superelement) */
@@ -35,11 +34,10 @@ void mastructread(ITG *ipompc,ITG *nodempc,ITG *nmpc,ITG *nactdof,
 
   char filestiff[81]=" ";
   
-  ITG *mast1=NULL,*next=NULL,imat,node1,node2,j,k,m;
+  ITG imat,node1,node2,j,k,m;
 
   double val;
 
-  mast1=*mast1p;next=*nextp;
   imat=ielmat[*i*mi[2]];
   
   strcpy1(filestiff,&matname[80*(imat-1)],80);
@@ -57,9 +55,8 @@ void mastructread(ITG *ipompc,ITG *nodempc,ITG *nmpc,ITG *nactdof,
   }
   do{
     if(fscanf(f1,"%" ITGFORMAT ",%" ITGFORMAT ",%" ITGFORMAT ",%" ITGFORMAT ",%lf\n",&node1,&k,&node2,&m,&val)==5){
-      mastructmatrix(ipompc,nodempc,nmpc,nactdof,jq,&mast1,neq,ipointer,nzs_,
-		     nmethod,iperturb,mi,&next,&node1,&k,&node2,&m,ifree,
-		     icalcnactdof);
+      mastructmatrix(ipompc,nodempc,nmpc,nactdof,neq,nmethod,
+                     iperturb,mi,pairs,&node1,&k,&node2,&m,icalcnactdof);
     }else{
       break;
     }
@@ -67,7 +64,6 @@ void mastructread(ITG *ipompc,ITG *nodempc,ITG *nmpc,ITG *nactdof,
 
   fclose(f1);
   
-  *mast1p=mast1;*nextp=next;
   
   return;
 }

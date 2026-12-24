@@ -3104,12 +3104,6 @@ void mastructfilter(ITG *icol,ITG *jq,ITG **mastp,ITG **irowp,
 		    double *y,double *z,ITG *nx,ITG *ny,ITG *nz,
 		    double *filterrad);
 
-void mastructmatrix(ITG *ipompc,ITG *nodempc,ITG *nmpc,ITG *nactdof,
-		    ITG *jq,ITG **mast1p,ITG *neq,ITG *ipointer, ITG *nzs_, 
-		    ITG *nmethod,ITG *iperturb,ITG *mi,ITG **nextp,
-		    ITG *node1,ITG *k,ITG *node2,ITG *m,ITG *ifree,
-		    ITG *icalcnactdof);
-
 void mastructmatrixcs(ITG *ipompc,ITG *nodempc,ITG *nmpc,ITG *nactdof,
 		      ITG *jq,ITG **mast1p,ITG *neq,ITG *ipointer, ITG *nzs_, 
 		      ITG *nmethod,ITG *mi,ITG **nextp,
@@ -3135,12 +3129,6 @@ void mastructrand(ITG *icols,ITG *jqs,ITG **mast1p,ITG **irowsp,
                   ITG *ndesi,double *physcon,double *xo,double *yo,
                   double *zo,double *x,double *y,double *z,ITG *nx,
                   ITG *ny,ITG *nz);
-
-void mastructread(ITG *ipompc,ITG *nodempc,ITG *nmpc,ITG *nactdof,
-		  ITG *jq,ITG **mast1p,ITG *neq,ITG *ipointer, ITG *nzs_, 
-		  ITG *nmethod,ITG *iperturb,ITG *mi,ITG **nextp,
-		  ITG *ifree,ITG *i,ITG *ielmat,char *matname,
-		  ITG *icalcnactdof);
 
 void mastructreadcs(ITG *ipompc,ITG *nodempc,ITG *nmpc,ITG *nactdof,
 		    ITG *jq,ITG **mast1p,ITG *neq,ITG *ipointer, ITG *nzs_, 
@@ -4803,8 +4791,6 @@ void FORTRAN(sortev,(ITG *nev,ITG *nmd,double *eigxx,ITG *cyclicsymmetry,
                      ITG *nevcomplex));
 
 void *sortingmt(ITG *i);
-
-void *sortingfreqmt(ITG *i);
 
 void FORTRAN(spcmatch,(double *xboun,ITG *nodeboun,ITG *ndirboun,ITG *nboun,
                double *xbounold,ITG *nodebounold,ITG *ndirbounold,

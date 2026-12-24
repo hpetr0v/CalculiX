@@ -20,24 +20,21 @@
 #include <stdio.h>
 #include <string.h>
 #include <pthread.h>
-#include "CalculiX.h"
+#include "mastructpairs.h"
 
 #define min(a,b) ((a) <= (b) ? (a) : (b))
 #define max(a,b) ((a) >= (b) ? (a) : (b))
 
 void mastructmatrix(ITG *ipompc,ITG *nodempc,ITG *nmpc,ITG *nactdof,
-		    ITG *jq,ITG **mast1p,ITG *neq,ITG *ipointer, ITG *nzs_, 
-		    ITG *nmethod,ITG *iperturb,ITG *mi,ITG **nextp,
-		    ITG *node1,ITG *k,ITG *node2,ITG *m,ITG *ifree,
-		    ITG *icalcnactdof){
+                    ITG *neq,ITG *nmethod,ITG *iperturb,ITG *mi,
+                    MastructPairs *pairs,ITG *node1,ITG *k,ITG *node2,
+                    ITG *m,ITG *icalcnactdof){
 
   /* determines the structure of the thermo-mechanical matrices;
      (i.e. the location of the nonzeros */
 
   ITG id,index,jdof1,jdof2,idof1,idof2,mpc1,mpc2,id1,id2,ist1,ist2,
-    index1,index2,ist,*mast1=NULL,icolumn,mt=mi[1]+1,*next=NULL;
-
-  mast1=*mast1p;next=*nextp;
+    index1,index2,ist,icolumn,mt=mi[1]+1;
 
   /* caveat: k and m take values 1..3 for dof in x,y,z
      (FORTRAN convention) */
@@ -56,7 +53,7 @@ void mastructmatrix(ITG *ipompc,ITG *nodempc,ITG *nmpc,ITG *nactdof,
   /* check whether one of the DOF belongs to a SPC or MPC */
 	  
   if((jdof1>0)&&(jdof2>0)){
-    insert(ipointer,&mast1,&next,&jdof1,&jdof2,ifree,nzs_);
+    mastruct_pair(pairs,jdof1,jdof2);
   }
   else if((jdof1>0)||(jdof2>0)){
 	    
@@ -83,7 +80,7 @@ void mastructmatrix(ITG *ipompc,ITG *nodempc,ITG *nmpc,ITG *nactdof,
 	while(1){
 	  idof2=nactdof[mt*(nodempc[3*index-3]-1)+nodempc[3*index-2]];
 	  if(idof2>0){
-	    insert(ipointer,&mast1,&next,&idof1,&idof2,ifree,nzs_);
+	    mastruct_pair(pairs,idof1,idof2);
 	  }
 	  index=nodempc[3*index-1];
 	  if(index==0) break;
@@ -105,7 +102,7 @@ void mastructmatrix(ITG *ipompc,ITG *nodempc,ITG *nmpc,ITG *nactdof,
 
     if((*nmethod==2)||((*nmethod==4)&&(*iperturb<=1))||((*nmethod>=5)&&(*nmethod<=7))){
       icolumn=neq[1]-idof2/2;
-      insertfreq(ipointer,&mast1,&next,&idof1,&icolumn,ifree,nzs_);
+      mastruct_append(pairs,idof1,icolumn-1);
     }
   }
 	  
@@ -134,7 +131,7 @@ void mastructmatrix(ITG *ipompc,ITG *nodempc,ITG *nmpc,ITG *nactdof,
 	  while(1){
 	    idof2=nactdof[mt*(nodempc[3*index2-3]-1)+nodempc[3*index2-2]];
 	    if((idof1>0)&&(idof2>0)){
-	      insert(ipointer,&mast1,&next,&idof1,&idof2,ifree,nzs_);}
+	      mastruct_pair(pairs,idof1,idof2);}
 	    index2=nodempc[3*index2-1];
 	    if(index2==0) break;
 	  }
@@ -162,7 +159,7 @@ void mastructmatrix(ITG *ipompc,ITG *nodempc,ITG *nmpc,ITG *nactdof,
 	  while(1){
 	    idof2=nactdof[mt*(nodempc[3*index2-3]-1)+nodempc[3*index2-2]];
 	    if((idof1>0)&&(idof2>0)){
-	      insert(ipointer,&mast1,&next,&idof1,&idof2,ifree,nzs_);}
+	      mastruct_pair(pairs,idof1,idof2);}
 	    index2=nodempc[3*index2-1];
 	    if(index2==0) break;
 	  }
@@ -173,7 +170,6 @@ void mastructmatrix(ITG *ipompc,ITG *nodempc,ITG *nmpc,ITG *nactdof,
     }
   }
   
-  *mast1p=mast1;*nextp=next;
   
   return;
 }
