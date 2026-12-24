@@ -119,6 +119,13 @@ void precontact(ITG *ncont, ITG *ntie, char *tieset, ITG *nset, char *set,
     if(tieset[i*(81*3)+80]=='C'){		
       nstart=itietri[2*i]-1;		
       ntri=itietri[2*i+1]-nstart;		
+      if(ntri<=0){
+        for(l=itiefac[2*i];l<=itiefac[2*i+1];l++){
+          islavsurf[2*l-1]=*nintpoint;
+          islavsurf[2*l+1]=*nintpoint;
+        }
+        continue;
+      }
       for(j=0;j<ntri;j++){		    
 	xo[j]=cg[(nstart+j)*3];		    
 	x[j]=xo[j];		   
