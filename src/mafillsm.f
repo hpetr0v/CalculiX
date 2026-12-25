@@ -39,6 +39,7 @@
 !     filling the stiffness matrix in spare matrix format (sm)
 !     
       implicit none
+      logical batched
 !     
       integer mass(2),stiffness,buckling,rhsi,stiffonly(2),coriolis
 !     
@@ -332,6 +333,11 @@ c     mortar end
             cycle
           endif
 !     
+          batched=.false.
+          if(stiffonly(1).eq.1)
+     &         batched=assemble_active_stiffness(ndof,1)
+          if(batched.and.rhsi.ne.1) cycle
+!
           do jj=1,ndof*nope
 !     
             j=(jj-1)/ndof+1
@@ -340,6 +346,7 @@ c     mortar end
             node1=kon(indexe+j)
             jdof1=nactdof(k,node1)
 !     
+            if(.not.batched) then
             do ll=jj,ndof*nope
 !     
               l=(ll-1)/ndof+1
@@ -587,6 +594,7 @@ c     mortar end
                 endif
               endif
             enddo
+            endif
 !     
             if(rhsi.eq.1) then
 !     
@@ -682,6 +690,11 @@ c     mortar end
      &         ipkon,ielprop,prop,iponoeln,inoeln,sti,xstateini,xstate,
      &         nstate_,network,ipobody,xbody,ibody)
 !     
+          batched=.false.
+          if(stiffonly(2).eq.1)
+     &         batched=assemble_active_stiffness(1,0)
+          if(batched.and.rhsi.ne.1) cycle
+!
           do jj=1,nope
 !     
             j=jj
@@ -689,6 +702,7 @@ c     mortar end
             node1=kon(indexe+j)
             jdof1=nactdof(0,node1)
 !     
+            if(.not.batched) then
             do ll=jj,nope
 !     
               l=ll
@@ -935,6 +949,7 @@ c     mortar end
                 endif
               endif
             enddo
+            endif
 !     
             if(rhsi.eq.1) then
 !     
@@ -973,4 +988,80 @@ c     mortar end
       endif
 !     
       return
+      contains
+!
+      logical function assemble_active_stiffness(ncomp,first)
+!
+!     A distinct active equation pair contributes once per element.
+!     Sorting the equations lets each column search start at the
+!     previous match, without changing the order of sums to any slot.
+!
+      integer ncomp,first,eq(size(s,1)),local(size(s,1))
+      integer a,b,c,d,slot,lo,hi,mid,last,step,nd,mode,row,column
+!
+      assemble_active_stiffness=.false.
+      nd=nope*ncomp
+      if(nd.lt.1.or.nd.gt.size(s,1)) return
+      a=0
+      do b=1,nope
+         do c=first,first+ncomp-1
+            a=a+1
+            eq(a)=nactdof(c,kon(indexe+b))
+            if(eq(a).le.0) return
+            local(a)=a
+         enddo
+      enddo
+      mode=2
+      call isortii(eq,local,nd,mode)
+      do a=2,nd
+         if(eq(a).eq.eq(a-1)) return
+      enddo
+!
+      do a=1,nd
+         column=eq(a)
+         c=local(a)
+         ad(column)=ad(column)+s(c,c)
+         slot=jq(column)
+         last=jq(column+1)-1
+         do b=a+1,nd
+            row=eq(b)
+            if(slot.le.last) then
+               if(irow(slot).lt.row) then
+!
+!                 Bracket sparse gaps by exponential stepping from
+!                 the cursor, then search only that bracket.
+!
+                  lo=slot
+                  step=1
+                  do
+                     hi=lo+min(step,last-lo)
+                     if(hi.eq.last.or.irow(hi).ge.row) exit
+                     lo=hi
+                     step=step+min(step,last-lo)
+                  enddo
+                  if(lo.lt.hi) lo=lo+1
+                  do while(lo.lt.hi)
+                     mid=lo+(hi-lo)/2
+                     if(irow(mid).lt.row) then
+                        lo=mid+1
+                     else
+                        hi=mid
+                     endif
+                  enddo
+                  slot=lo
+               endif
+               if(irow(slot).eq.row) then
+                  d=local(b)
+                  au(slot)=au(slot)+s(min(c,d),max(c,d))
+                  slot=slot+1
+                  cycle
+               endif
+            endif
+            write(*,*) '*ERROR in add_sm_st: coefficient should be 0'
+            call exit(201)
+         enddo
+      enddo
+      assemble_active_stiffness=.true.
+      end function assemble_active_stiffness
+!
       end
