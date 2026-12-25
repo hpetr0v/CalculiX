@@ -2088,7 +2088,7 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
           (in penalty explicit no matrices are needed, in massless
            explicit no contact elements are generated) */
       
-    if((icascade>0)||((ncont!=0)&&(*iexpl<=1)))
+    if((icascade>0)||((ncont!=0)&&(*iexpl<=1))){
       ++gpu_pattern_generation;
       remastruct(ipompc,&coefmpc,&nodempc,nmpc,
 		 &mpcfree,nodeboun,ndirboun,nboun,ikmpc,ilmpc,ikboun,ilboun,
@@ -2099,6 +2099,7 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
 		 typeboun,&cv,&cvini,&iit,network,itiefac,&ne0,&nkon0,
 		 nintpoint,islavsurf,pmastsurf,tieset,ntie,&num_cpus,
 		 ielmat,matname);
+    }
 
     /* invert nactdof (not for dynamic explicit calculations) */
 
