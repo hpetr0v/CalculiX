@@ -83,6 +83,7 @@ typedef const ccx_solver_plugin *(*ccx_solver_plugin_get_t)(void);
 
 /* in CalculiX: NULL when no plugin is selected or loading failed */
 const ccx_solver_plugin *ccx_plugin_get(void);
+void *ccx_plugin_find_extension(const char *name);
 
 /* in CalculiX: linstatic marks the next factorization as *SUBSTRUCTURE GENERATE;
    the solver interface reads and clears the mark */

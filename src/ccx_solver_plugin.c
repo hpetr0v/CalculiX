@@ -35,6 +35,9 @@ void ccx_plugin_substructure_next(void){ substructure_next = 1; }
 int ccx_plugin_substructure_take(void){ int s = substructure_next; substructure_next = 0; return s; }
 
 static const ccx_solver_plugin *plugin = NULL;
+#ifndef _WIN32
+static void *plugin_handle = NULL;
+#endif
 
 const ccx_solver_plugin *ccx_plugin_get(void){
   if(plugin_tried) return plugin;
@@ -82,5 +85,39 @@ const ccx_solver_plugin *ccx_plugin_get(void){
   }
   printf(" Using solver plugin %s (%s)\n\n", p->name ? p->name : "unnamed", path);
   plugin = p;
+#ifndef _WIN32
+  plugin_handle = h;
+#endif
   return plugin;
+}
+
+void *ccx_plugin_find_extension(const char *name){
+#ifndef _WIN32
+  if(sizeof(ITG)==8){
+    if(!ccx_plugin_get()) return NULL;
+  }else if(!plugin_handle){
+    /* The device extension is width-independent. Keep the host ABI disabled
+       for INT32 callers, including when a device attempt falls back. */
+    static int tried=0;
+    const char *path=getenv("CCX_SOLVER_PLUGIN");
+    if(tried || !path || !*path) return NULL;
+    tried=1;
+    void *handle=dlopen(path,RTLD_NOW|RTLD_LOCAL);
+    if(!handle) return NULL;
+    ccx_solver_plugin_get_t get=NULL;
+    *(void **)(&get)=dlsym(handle,"ccx_solver_plugin_get");
+    const ccx_solver_plugin *candidate=get?get():NULL;
+    if(!candidate || !dlsym(handle,name) ||
+       candidate->api_version!=CCX_SOLVER_PLUGIN_API ||
+       (candidate->init && candidate->init()!=0)){
+      dlclose(handle);
+      return NULL;
+    }
+    plugin_handle=handle;
+  }
+  return dlsym(plugin_handle,name);
+#else
+  (void)name;
+  return NULL;
+#endif
 }

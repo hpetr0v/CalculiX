@@ -20,6 +20,7 @@
 #include <math.h>
 #include <stdlib.h>
 #include "CalculiX.h"
+#include "ccx_gpu_static.h"
 #include "mortar.h"
 #ifdef SPOOLES
 #include "spooles.h"
@@ -2549,13 +2550,61 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
          - implicit calculations
          - linear massless explicit calculations in the first increment
          - nonlinear massless explicit calculations */
+
+      double *gpu_solution=NULL;
       
       if((*iexpl<=1)||((*mortar==-1)&&((masslesslinear==0)||(iinc==1)))){
 
 	/* calculating the local stiffness matrix and external loading */
-	
-	NNEW(ad,double,neq[1]);
-	NNEW(au,double,nzs[1]);
+
+        /* Attempt a pure trial solve while the current host state is intact.
+           The elastostatic residual here is exactly calcresidual's fext-f.
+           Unsupported load operators continue through the ordinary assembly. */
+        if(getenv("CCX_GPU_ASSEMBLY_LIBRARY") && (*isolver==0 || *isolver==8) &&
+           *nmethod==1 &&
+           *iexpl<=1 && *ithermal==0 && *nload==0 && *nbody==0 && *ntrans==0 &&
+           *norien==0 && *iprestr==0 && *mortar!=-1 && *mortar<=1 && !nasym &&
+           !mortartrafoflag && !isensitivity && !icfd && !mass[0] && !mass[1] &&
+           !buckling && !coriolis && !intscheme && neq[0]==neq[1] && nzs[0]==nzs[1]){
+          NNEW(gpu_solution,double,neq[1]);
+          DOUMEMSET(fext,0,neq[1],0.);
+          FORTRAN(mafillsmforc,(nforc,ndirforc,nodeforc,xforcact,nactdof,fext,
+                               ipompc,nodempc,coefmpc,mi,&rhsi,fnext,
+                               nmethod,ntrans,inotr,trab,co));
+          for(k=0;k<neq[1];++k) b[k]=fext[k]-f[k];
+          ccx_gpu_static_input gpu_input={
+            .nonlinear=(iperturb[0]==1 || iperturb[1]==1), .contact=(*mortar==1),
+            .nodes=*nk, .elements=*ne, .bulk_elements=ne0, .connectivity_count=*nkon,
+            .equations=neq[0], .off_diagonal=nzs[0], .materials=*nmat,
+            .material_constants=*ncmat_, .material_temperatures=*ntmat_,
+            .integration_points=mi[0], .contact_points=*nintpoint,
+            .mpcs=*nmpc, .mpc_capacity=memmpc_, .dofs_per_node=mt,
+            .properties_per_element=mi[2], .contact_scale=kscale,
+            .connectivity=kon, .element_offsets=ipkon, .element_materials=ielmat,
+            .material_types=nelcon, .active_dofs=nactdof, .column_offsets=jq,
+            .row_indices=irow, .mpc_heads=ipompc, .mpc_links=nodempc,
+            .element_types=lakon, .coordinates=co, .displacements=vold, .stresses=sti,
+            .material_data=elcon, .mpc_coefficients=coefmpc, .slave_points=pslavsurf,
+            .master_points=pmastsurf, .spring_area=springarea,
+            .rhs=b, .solution=gpu_solution};
+          int gpu_status=ccx_gpu_try_static(&gpu_input);
+          if(gpu_status){
+            if(gpu_status>1 || getenv("CCX_GPU_ASSEMBLY_VERBOSE"))
+              printf(" GPU assembly trial declined (%d); using host assembly\n",gpu_status);
+            SFREE(gpu_solution);gpu_solution=NULL;
+          }else{
+            ad=NULL;au=NULL;
+          }
+        }else if(getenv("CCX_GPU_ASSEMBLY_VERBOSE")){
+          printf(" GPU assembly outside static capability (method %lld, load %lld, "
+                 "thermal %lld, mortar %lld, symmetry %lld)\n",
+                 (long long)*nmethod,(long long)*nload,(long long)*ithermal,
+                 (long long)*mortar,(long long)nasym);
+        }
+
+        if(!gpu_solution){
+          NNEW(ad,double,neq[1]);
+          NNEW(au,double,nzs[1]);
 
 	if(*nmethod==4){
 	  DOUMEMSET(fnext,0,mt**nk,0.);
@@ -2581,6 +2630,7 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
 		     &mscalmethod,set,nset,islavquadel,aut,irowt,jqt,
 		     &mortartrafoflag,imastload,pmastload);
 
+        }
 	if(nasym==1){
 	  RENEW(au,double,2*nzs[1]);
 	  if(*nmethod==4){
@@ -3009,7 +3059,10 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
 	for(k=0;k<neq[1]+1;++k){printf("jq=%" ITGFORMAT ",%d\n",k,jq[k]);}
 	for(k=0;k<neq[1];++k){printf("icol=%" ITGFORMAT ",%d %d\n",k,icol[k],jq[k+1]-jq[k]);}*/
       
-	if(*isolver==0){
+	if(gpu_solution){
+          memcpy(b,gpu_solution,neq[1]*sizeof(double));
+          SFREE(gpu_solution);gpu_solution=NULL;
+        }else if(*isolver==0){
 #ifdef SPOOLES
 	  if(*ithermal<2){
 	    spooles(ad,au,adb,aub,&sigma,b,icol,irow,&neq[0],&nzs[0],
