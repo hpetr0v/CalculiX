@@ -91,6 +91,8 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
 	       ITG *ifreebody,ITG *nlabel,ITG *ndmat_,ITG *ndmcon,
 	       double *dmcon,double *dam,ITG *imastload,double *pmastload){
 
+  void *gpu_session=NULL;
+  uint64_t gpu_pattern_generation=0;
   char description[13]="            ",*lakon=NULL,jobnamef[396]="",
     *sideface=NULL,*labmpc=NULL,*lakonf=NULL,*env,*envsys,fneig[132]="",
     *sideloadref=NULL,*sideload=NULL,stiffmatrix[132]="",
@@ -963,6 +965,7 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
     /* recalculating the matrix structure */
     
     if(icascade>0){
+      ++gpu_pattern_generation;
       remastruct(ipompc,&coefmpc,&nodempc,nmpc,
 		 &mpcfree,nodeboun,ndirboun,nboun,ikmpc,ilmpc,ikboun,ilboun,
 		 labmpc,nk,&memmpc_,&icascade,&maxlenmpc,
@@ -2086,6 +2089,7 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
            explicit no contact elements are generated) */
       
     if((icascade>0)||((ncont!=0)&&(*iexpl<=1)))
+      ++gpu_pattern_generation;
       remastruct(ipompc,&coefmpc,&nodempc,nmpc,
 		 &mpcfree,nodeboun,ndirboun,nboun,ikmpc,ilmpc,ikboun,ilboun,
 		 labmpc,nk,&memmpc_,&icascade,&maxlenmpc,
@@ -2457,6 +2461,7 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
 	
 	if((icascade>0)||(ncont!=0)){
 	  if((*mortar!=1)||(kchdep==1)){
+	    ++gpu_pattern_generation;
 	    remastruct(ipompc,&coefmpc,&nodempc,nmpc,
 		       &mpcfree,nodeboun,ndirboun,nboun,ikmpc,ilmpc,ikboun,
 		       ilboun,labmpc,nk,&memmpc_,&icascade,&maxlenmpc,
@@ -2586,12 +2591,14 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
             .element_types=lakon, .coordinates=co, .displacements=vold, .stresses=sti,
             .material_data=elcon, .mpc_coefficients=coefmpc, .slave_points=pslavsurf,
             .master_points=pmastsurf, .spring_area=springarea,
-            .rhs=b, .solution=gpu_solution};
+            .rhs=b, .solution=gpu_solution, .pattern_generation=gpu_pattern_generation,
+            .host_threads=num_cpus, .session=&gpu_session};
           int gpu_status=ccx_gpu_try_static(&gpu_input);
           if(gpu_status){
             if(gpu_status>1 || getenv("CCX_GPU_ASSEMBLY_VERBOSE"))
               printf(" GPU assembly trial declined (%d); using host assembly\n",gpu_status);
             SFREE(gpu_solution);gpu_solution=NULL;
+            ccx_gpu_finish_static(&gpu_session);
           }else{
             ad=NULL;au=NULL;
           }
@@ -2603,6 +2610,7 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
         }
 
         if(!gpu_solution){
+          ccx_gpu_finish_static(&gpu_session);
           NNEW(ad,double,neq[1]);
           NNEW(au,double,nzs[1]);
 
@@ -2804,6 +2812,7 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
 	  SFREE(iponoel);if(nramp>=0){SFREE(inoel);}
 	  if(uncoupled){SFREE(iruc);}
 	
+	  ccx_gpu_finish_static(&gpu_session);
 	  return;
 	
 	}else{
@@ -4444,5 +4453,6 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
 
   SFREE(iponoel);if(nramp>=0){SFREE(inoel);}
   
+  ccx_gpu_finish_static(&gpu_session);
   return;
 }

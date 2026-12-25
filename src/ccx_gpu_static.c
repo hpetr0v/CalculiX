@@ -6,6 +6,7 @@
 #include <string.h>
 #ifndef _WIN32
 #include <dlfcn.h>
+static void (*release_static)(void **)=NULL;
 #endif
 
 #ifndef _WIN32
@@ -52,7 +53,10 @@ int ccx_gpu_try_static(ccx_gpu_static_input *input)
       void *handle=dlopen(library,RTLD_NOW|RTLD_LOCAL);
       if(handle){
         *(void **)(&solve)=dlsym(handle,"ccx_gpu_static_solve");
-        if(!solve) dlclose(handle);
+        *(void **)(&release_static)=dlsym(handle,"ccx_gpu_static_release");
+        if(!solve || !release_static){
+          solve=NULL;release_static=NULL;dlclose(handle);
+        }
       }
     }
   }
@@ -67,4 +71,13 @@ int ccx_gpu_try_static(ccx_gpu_static_input *input)
   (void)input;
 #endif
   return 1;
+}
+
+void ccx_gpu_finish_static(void **session)
+{
+#ifndef _WIN32
+  if(release_static && *session) release_static(session);
+#else
+  (void)session;
+#endif
 }
