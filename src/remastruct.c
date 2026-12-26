@@ -117,7 +117,7 @@ void remastruct(ITG *ipompc, double **coefmpcp, ITG **nodempcp, ITG *nmpc,
   }
 
   SFREE(ipointer);SFREE(mast1);
-  RENEW(irow,ITG,nzs[2]);
+  if(irow || !device_graph || !*device_graph) RENEW(irow,ITG,nzs[2]);
     
   *nodempcp=nodempc;*coefmpcp=coefmpc;*irowp=irow;
 

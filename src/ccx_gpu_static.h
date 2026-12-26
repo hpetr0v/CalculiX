@@ -47,6 +47,7 @@ typedef struct {
 
 int ccx_gpu_try_graph(ccx_graph_request *, void **);
 void ccx_gpu_finish_graph(void **, void *);
+void ccx_gpu_require_host_graph(const void *, uint64_t, void *, void *, void **);
 int ccx_gpu_try_static(ccx_gpu_static_input *);
 void ccx_gpu_finish_static(void **session);
 

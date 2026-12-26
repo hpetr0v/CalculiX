@@ -966,6 +966,11 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
 
 summary:
   if(getenv("CCX_GPU_STRUCTURE_CHECKSUM")){
+    if(device_graph && *device_graph && !irow){
+      void *host_rows=NULL;
+      ccx_gpu_require_host_graph(*device_graph,neq[1],jq,icol,&host_rows);
+      irow=host_rows;
+    }
     uint64_t hash=UINT64_C(14695981039346656037);
     for(i=0;i<mt**nk;i++) hash=(hash^(uint64_t)nactdof[i])*UINT64_C(1099511628211);
     for(i=0;i<3;i++){

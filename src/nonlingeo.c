@@ -2615,6 +2615,11 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
 
         if(!gpu_solution){
           ccx_gpu_finish_static(&gpu_session);
+          if(gpu_graph && !irow){
+            void *host_rows=NULL;
+            ccx_gpu_require_host_graph(gpu_graph,neq[1],jq,icol,&host_rows);
+            irow=host_rows;
+          }
           ccx_gpu_finish_graph(&gpu_graph,NULL);
           NNEW(ad,double,neq[1]);
           NNEW(au,double,nzs[1]);
@@ -4436,6 +4441,11 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
 
   if(iglob==1){SFREE(integerglob);SFREE(doubleglob);}
 
+  if(gpu_graph && !irow){
+    void *host_rows=NULL;
+    ccx_gpu_require_host_graph(gpu_graph,neq[1],jq,icol,&host_rows);
+    irow=host_rows;
+  }
   *icolp=icol;*irowp=irow;*cop=co;*voldp=vold;
 
   *ipompcp=ipompc;*labmpcp=labmpc;*ikmpcp=ikmpc;*ilmpcp=ilmpc;

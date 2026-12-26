@@ -94,7 +94,8 @@ int ccx_gpu_try_graph(ccx_graph_request *input, void **graph)
   int (*build)(ccx_graph_request *,void **)=NULL;
   if(handle){
     input->device_solver_query=ccx_plugin_find_extension("ccx_device_solver_get");
-    *(void **)(&build)=dlsym(handle,"ccx_gpu_static_build_graph");
+    *(void **)(&build)=dlsym(handle,"ccx_gpu_static_build_graph_deferred");
+    if(!build) *(void **)(&build)=dlsym(handle,"ccx_gpu_static_build_graph");
     if(build && input->device_solver_query) return build(input,graph);
   }
 #else
@@ -113,5 +114,24 @@ void ccx_gpu_finish_graph(void **graph, void *session)
   }
 #else
   (void)graph;(void)session;
+#endif
+}
+
+
+void ccx_gpu_require_host_graph(const void *graph, uint64_t rows,
+                                void *jq, void *icol, void **irow)
+{
+#ifndef _WIN32
+  if(graph && !*irow){
+    int (*materialize)(ccx_graph_request *,const void *)=NULL;
+    *(void **)(&materialize)=dlsym(load_assembly(),"ccx_gpu_static_materialize_graph");
+    ccx_graph_request request={.integer_bytes=sizeof(ITG),.rows=rows,
+      .host_offsets=jq,.host_counts=icol,.host_rows=irow};
+    if(materialize && !materialize(&request,graph)) return;
+    printf(" *ERROR: could not recover the host sparse matrix structure\n");
+    FORTRAN(stop,());
+  }
+#else
+  (void)graph;(void)rows;(void)jq;(void)icol;(void)irow;
 #endif
 }
