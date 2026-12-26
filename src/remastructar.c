@@ -74,7 +74,7 @@ void remastructar(ITG *ipompc, double **coefmpcp, ITG **nodempcp, ITG *nmpc,
 		 nodempc,nmpc,nactdof,icol,jq,&mast1,&irow,isolver,neq,
 		 ikmpc,ilmpc,ipointer,nzs,nmethod,ithermal,
 		 ikboun,ilboun,iperturb,mi,mortar,typeboun,labmpc,
-		 iit,icascade,network,iexpl,ielmat,matname);
+		 iit,icascade,network,iexpl,ielmat,matname,NULL,0);
 
     }else{
       

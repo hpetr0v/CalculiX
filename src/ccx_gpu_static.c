@@ -7,6 +7,17 @@
 #ifndef _WIN32
 #include <dlfcn.h>
 static void (*release_static)(void **)=NULL;
+static void *load_assembly(void)
+{
+  static void *handle=NULL;
+  static int tried=0;
+  if(!tried){
+    const char *library=getenv("CCX_GPU_ASSEMBLY_LIBRARY");
+    tried=1;
+    if(library && *library) handle=dlopen(library,RTLD_NOW|RTLD_LOCAL);
+  }
+  return handle;
+}
 #endif
 
 #ifndef _WIN32
@@ -45,23 +56,16 @@ int ccx_gpu_try_static(ccx_gpu_static_input *input)
 {
 #ifndef _WIN32
   static ccx_gpu_static_solve_t solve=NULL;
-  static int tried=0;
-  if(!tried){
-    const char *library=getenv("CCX_GPU_ASSEMBLY_LIBRARY");
-    tried=1;
-    if(library && *library){
-      void *handle=dlopen(library,RTLD_NOW|RTLD_LOCAL);
-      if(handle){
-        *(void **)(&solve)=dlsym(handle,"ccx_gpu_static_solve");
-        *(void **)(&release_static)=dlsym(handle,"ccx_gpu_static_release");
-        if(!solve || !release_static){
-          solve=NULL;release_static=NULL;dlclose(handle);
-        }
-      }
+  if(!solve){
+    void *handle=load_assembly();
+    if(handle){
+      *(void **)(&solve)=dlsym(handle,"ccx_gpu_static_solve");
+      *(void **)(&release_static)=dlsym(handle,"ccx_gpu_static_release");
+      if(!release_static) solve=NULL;
     }
   }
   if(solve){
-    input->abi=CCX_GPU_STATIC_ABI;
+    input->abi=input->device_graph ? CCX_GPU_STATIC_ABI : 2u;
     input->integer_bytes=sizeof(ITG);
     input->shape=gpu_shape;
     input->device_solver_query=ccx_plugin_find_extension("ccx_device_solver_get");
@@ -79,5 +83,35 @@ void ccx_gpu_finish_static(void **session)
   if(release_static && *session) release_static(session);
 #else
   (void)session;
+#endif
+}
+
+
+int ccx_gpu_try_graph(ccx_graph_request *input, void **graph)
+{
+#ifndef _WIN32
+  void *handle=load_assembly();
+  int (*build)(ccx_graph_request *,void **)=NULL;
+  if(handle){
+    input->device_solver_query=ccx_plugin_find_extension("ccx_device_solver_get");
+    *(void **)(&build)=dlsym(handle,"ccx_gpu_static_build_graph");
+    if(build && input->device_solver_query) return build(input,graph);
+  }
+#else
+  (void)input;(void)graph;
+#endif
+  return 1;
+}
+
+void ccx_gpu_finish_graph(void **graph, void *session)
+{
+#ifndef _WIN32
+  if(*graph){
+    void (*release)(void **,void *)=NULL;
+    *(void **)(&release)=dlsym(load_assembly(),"ccx_gpu_static_release_graph");
+    if(release) release(graph,session);
+  }
+#else
+  (void)graph;(void)session;
 #endif
 }

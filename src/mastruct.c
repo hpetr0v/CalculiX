@@ -23,6 +23,8 @@
 #include <string.h>
 #include <pthread.h>
 #include "mastructpairs.h"
+#include "ccx_gpu_static.h"
+#include <inttypes.h>
 
 #define min(a,b) ((a) <= (b) ? (a) : (b))
 #define max(a,b) ((a) >= (b) ? (a) : (b))
@@ -65,6 +67,100 @@ void mastruct_grow_pairs(MastructPairs *pairs){
   pairs->capacity=capacity;
 }
 
+/* Return -1 for a substructure, zero for an ignored element. */
+static int mechanical_element(const char *label, const ITG *kon, ITG index,
+                              ITG mortar, ITG *nope, ITG *ndof){
+  *ndof=3;
+  if(label[0]=='U'){
+    if(label[1]!='1' && strncmp(label+1,"S45",3) && strncmp(label+1,"S3",2))
+      return -1;
+    *ndof=label[6]; *nope=label[7];
+  }else if(!strncmp(label+3,"8I",2)) *nope=11;
+  else if(!strncmp(label+3,"20",2)) *nope=20;
+  else if(label[3]=='8') *nope=8;
+  else if(!strncmp(label+3,"10",2)) *nope=10;
+  else if(label[3]=='4') *nope=4;
+  else if(!strncmp(label+3,"15",2)) *nope=15;
+  else if(label[3]=='6') *nope=6;
+  else if(label[0]=='E'){
+    *nope=(label[6]=='C' && mortar==1) ? kon[index-1] :
+      (label[7]>='0' && label[7]<='9' ? label[7]-'0'+1 : 1);
+  }else return 0;
+  return 1;
+}
+
+static int build_device_graph(ITG nk, ITG *kon, ITG *ipkon, const char *lakon,
+                              ITG ne, ITG mt, ITG mortar, ITG *active, ITG *heads,
+                              ITG *links, ITG nmpc, ITG mpc_capacity, ITG rows, ITG *jq, ITG *icol,
+                              ITG **irow, ITG *nzs, void **graph){
+  if(ne<0 || (uintmax_t)ne>=SIZE_MAX/sizeof(uint64_t)) return 0;
+  uint64_t *offsets=malloc(((size_t)ne+1)*sizeof(*offsets)), *dofs=NULL;
+  if(!offsets) return 0;
+  size_t used=0, elements=0;
+  ITG previous=-1, previous_size=0;
+  for(ITG e=0;e<ne;e++){
+    const ITG index=ipkon[e];
+    const char *label=lakon+8*e;
+    if(index<0 || label[0]=='F') continue;
+    ITG count, components;
+    int kind=mechanical_element(label,kon,index,mortar,&count,&components);
+    if(!kind) continue;
+    if(kind<0 || components<1 || components>=mt || count<1 ||
+       (uintmax_t)count>(SIZE_MAX/sizeof(*dofs)-used)/(size_t)components)
+      goto fallback;
+    if(label[0]=='E' && label[6]=='C' && mortar==1){
+      if(previous>=0 && count==previous_size &&
+         !memcmp(kon+index,kon+previous,(size_t)count*sizeof(*kon))) continue;
+      previous=index;
+      previous_size=count;
+    }
+    offsets[elements++]=used;
+    used+=(size_t)count*components;
+  }
+  offsets[elements]=used;
+  if(used && !(dofs=malloc(used*sizeof(*dofs)))) goto fallback;
+  used=0;
+  previous=-1;
+  for(ITG e=0;e<ne;e++){
+    const ITG index=ipkon[e];
+    const char *label=lakon+8*e;
+    if(index<0 || label[0]=='F') continue;
+    ITG count, components;
+    if(!mechanical_element(label,kon,index,mortar,&count,&components)) continue;
+    if(label[0]=='E' && label[6]=='C' && mortar==1){
+      if(previous>=0 && count==previous_size &&
+         !memcmp(kon+index,kon+previous,(size_t)count*sizeof(*kon))) continue;
+      previous=index;
+      previous_size=count;
+    }
+    for(ITG j=0;j<count;j++){
+      ITG node=kon[index+j];
+      if(node<1 || node>nk) goto fallback;
+      for(ITG k=1;k<=components;k++) dofs[used++]=(uint64_t)mt*(node-1)+k;
+    }
+  }
+  void *host_rows=NULL;
+  ccx_graph_request request={sizeof(ITG),rows,(uint64_t)nk*mt,elements,nmpc,mt,mpc_capacity,
+    offsets,dofs,active,heads,links,jq,icol,&host_rows,0,NULL};
+  int status=ccx_gpu_try_graph(&request,graph);
+  if(status){
+    if(getenv("CCX_GPU_ASSEMBLY_VERBOSE"))
+      printf(" GPU structure declined (%d); using host structure\n",status);
+    goto fallback;
+  }
+  printf(" GPU structure: %" ITGFORMAT " equations, %" PRIu64 " lower entries\n",
+         rows,request.entries);
+  SFREE(*irow);
+  *irow=host_rows;
+  nzs[0]=nzs[1]=nzs[2]=(ITG)request.entries;
+  free(dofs);free(offsets);
+  return 1;
+
+fallback:
+  free(dofs);free(offsets);
+  return 0;
+}
+
 void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
 	      ITG *nodeboun, ITG *ndirboun, ITG *nboun, ITG *ipompc,
 	      ITG *nodempc, ITG *nmpc, ITG *nactdof, ITG *icol,
@@ -73,7 +169,7 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
               ITG *nmethod,ITG *ithermal, ITG *ikboun, ITG *ilboun, 
               ITG *iperturb, ITG *mi, ITG *mortar, char *typeboun,
               char *labmpc, ITG *iit, ITG *icascade,ITG *network,
-              ITG *iexpl,ITG *ielmat,char *matname){
+              ITG *iexpl,ITG *ielmat,char *matname, void **device_graph, ITG mpc_capacity){
 
   /* determines the structure of the thermo-mechanical matrices;
      (i.e. the location of the nonzeros */
@@ -376,6 +472,13 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
 
   ITG ncolumns=boundary ? neq[2] : neq[1];
   if(ncolumns<neq[1] || ncolumns<0 || ncolumns>mt**nk) mastruct_overflow();
+  const char *gpu_structure=device_graph ? getenv("CCX_GPU_STRUCTURE") : NULL;
+  if(gpu_structure && !strcmp(gpu_structure,"1") && !*device_graph &&
+     (*isolver==0 || *isolver==8) && *nmethod==1 && *ithermal==0 &&
+     *iexpl<=1 && *mortar>=0 && *mortar<=1 && neq[0]>0 && neq[0]==neq[1] &&
+     build_device_graph(*nk,kon,ipkon,lakon,*ne,mt,*mortar,nactdof,ipompc,
+                        nodempc,*nmpc,mpc_capacity,neq[0],jq,icol,&irow,nzs,device_graph))
+    goto summary;
   pairs.columns=mastruct_resize(NULL,pairs.capacity);
   if(ncolumns>0) memset(ipointer,0,(size_t)ncolumns*sizeof(ITG));
 
@@ -390,59 +493,28 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
       if(ipkon[i]<0) continue;
       if(strcmp1(&lakon[8*i],"F")==0)continue;
       indexe=ipkon[i];
-      if(strcmp1(&lakon[8*i],"U")==0){
-	if((strcmp1(&lakon[8*i+1],"1")==0)||
-	   (strcmp1(&lakon[8*i+1],"S45")==0)||
-	   (strcmp1(&lakon[8*i+1],"S3")==0)){
-	  
-	  /* user element
-	     number of dofs: 7th entry of label
-	     number of nodes: 8th entry of label */
-	  
-	  ndof=lakon[8*i+6];
-	  nope=lakon[8*i+7];
-	}else{
-
-	  /* substructure (superelement) 
-             only for mechanical isothermal calculations */
-	  
-	  mastructread(ipompc,nodempc,nmpc,nactdof,neq,nmethod,iperturb,
-                       mi,&pairs,&i,ielmat,matname,&icalcnactdof);
-	  continue;
-	}
+      int kind=mechanical_element(lakon+8*i,kon,indexe,*mortar,&nope,&ndof);
+      if(kind<0){
+        mastructread(ipompc,nodempc,nmpc,nactdof,neq,nmethod,iperturb,
+                     mi,&pairs,&i,ielmat,matname,&icalcnactdof);
+        continue;
       }
-      /* Bernhardi start */
-      else if (strcmp1(&lakon[8*i+3],"8I")==0){nope=11;ndof=3;}
-      else if(strcmp1(&lakon[8*i+3],"20")==0){nope=20;ndof=3;}
-      /* Bernhardi end */
-      else if (strcmp1(&lakon[8*i+3],"8")==0){nope=8;ndof=3;}
-      else if (strcmp1(&lakon[8*i+3],"10")==0){nope=10;ndof=3;}
-      else if (strcmp1(&lakon[8*i+3],"4")==0){nope=4;ndof=3;}
-      else if (strcmp1(&lakon[8*i+3],"15")==0){nope=15;ndof=3;}
-      else if (strcmp1(&lakon[8*i+3],"6")==0){nope=6;ndof=3;}
-      else if (strcmp1(&lakon[8*i],"E")==0){
-	if((strcmp1(&lakon[8*i+6],"C")==0)&&(*mortar==1)){
-	  nope=kon[indexe-1];
-	  if(nope==nopeold){
-	    identical=1;
-	    for(j=0;j<nope;j++){
-	      if(kon[indexe+j]!=kon[indexeold+j]){
-		identical=0;
-		break;
-	      }
-	    }
-	    if(identical==1)continue;
-	  }
-	  nopeold=nope;
-	  indexeold=indexe;
-	  ndof=3;
-	}else{
-	  lakonl[0]=lakon[8*i+7];
-	  nope=atoi(lakonl)+1;
-	  ndof=3;
-	}
-      }else continue;
-      
+      if(!kind) continue;
+      if(lakon[8*i]=='E' && lakon[8*i+6]=='C' && *mortar==1){
+        if(nope==nopeold){
+          identical=1;
+          for(j=0;j<nope;j++){
+            if(kon[indexe+j]!=kon[indexeold+j]){
+              identical=0;
+              break;
+            }
+          }
+          if(identical==1)continue;
+        }
+        nopeold=nope;
+        indexeold=indexe;
+      }
+
       for(jj=0;jj<ndof*nope;++jj){
 	
 	j=jj/ndof;
@@ -892,6 +964,21 @@ void mastruct(ITG *nk, ITG *kon, ITG *ipkon, char *lakon, ITG *ne,
   nzs[1]=jq[neq[1]]-1;
   nzs[2]=nmast;
 
+summary:
+  if(getenv("CCX_GPU_STRUCTURE_CHECKSUM")){
+    uint64_t hash=UINT64_C(14695981039346656037);
+    for(i=0;i<mt**nk;i++) hash=(hash^(uint64_t)nactdof[i])*UINT64_C(1099511628211);
+    for(i=0;i<3;i++){
+      hash=(hash^(uint64_t)neq[i])*UINT64_C(1099511628211);
+      hash=(hash^(uint64_t)nzs[i])*UINT64_C(1099511628211);
+    }
+    for(i=0;i<ncolumns;i++){
+      hash=(hash^(uint64_t)icol[i])*UINT64_C(1099511628211);
+      hash=(hash^(uint64_t)jq[i])*UINT64_C(1099511628211);
+    }
+    for(i=0;i<nzs[2];i++) hash=(hash^(uint64_t)irow[i])*UINT64_C(1099511628211);
+    printf(" Matrix structure checksum: %016" PRIx64 "\n",hash);
+  }
   /* summary */
 
   if(*iexpl<=1){

@@ -7,7 +7,7 @@
 extern "C" {
 #endif
 
-#define CCX_GPU_STATIC_ABI 2u
+#define CCX_GPU_STATIC_ABI 3u
 
 /* Borrowed CalculiX arrays. All integer arrays use integer_bytes. The
  * callback returns natural gradients for a bulk element on dimension 3,
@@ -30,9 +30,23 @@ typedef struct {
   void **session;
   int (*shape)(int dimension, int nodes, const double *natural, double *result);
   void *device_solver_query;
+  const void *device_graph;
 } ccx_gpu_static_input;
 
 typedef int (*ccx_gpu_static_solve_t)(const ccx_gpu_static_input *);
+typedef struct {
+  uint32_t integer_bytes;
+  uint64_t rows, physical_dofs, elements, mpcs, dofs_per_node, mpc_capacity;
+  const uint64_t *offsets, *dofs;
+  const void *active, *heads, *links;
+  void *host_offsets, *host_counts;
+  void **host_rows;
+  uint64_t entries;
+  void *device_solver_query;
+} ccx_graph_request;
+
+int ccx_gpu_try_graph(ccx_graph_request *, void **);
+void ccx_gpu_finish_graph(void **, void *);
 int ccx_gpu_try_static(ccx_gpu_static_input *);
 void ccx_gpu_finish_static(void **session);
 

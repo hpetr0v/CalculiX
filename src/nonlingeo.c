@@ -91,7 +91,7 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
 	       ITG *ifreebody,ITG *nlabel,ITG *ndmat_,ITG *ndmcon,
 	       double *dmcon,double *dam,ITG *imastload,double *pmastload){
 
-  void *gpu_session=NULL;
+  void *gpu_session=NULL, *gpu_graph=NULL;
   uint64_t gpu_pattern_generation=0;
   char description[13]="            ",*lakon=NULL,jobnamef[396]="",
     *sideface=NULL,*labmpc=NULL,*lakonf=NULL,*env,*envsys,fneig[132]="",
@@ -965,6 +965,7 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
     /* recalculating the matrix structure */
     
     if(icascade>0){
+      ccx_gpu_finish_graph(&gpu_graph,gpu_session);
       ++gpu_pattern_generation;
       remastruct(ipompc,&coefmpc,&nodempc,nmpc,
 		 &mpcfree,nodeboun,ndirboun,nboun,ikmpc,ilmpc,ikboun,ilboun,
@@ -974,7 +975,7 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
 		 &adb,&aub,ithermal,iperturb,mass,mi,iexpl,mortar,
 		 typeboun,&cv,&cvini,&iit,network,itiefac,&ne0,&nkon0,
 		 nintpoint,islavsurf,pmastsurf,tieset,ntie,&num_cpus,
-		 ielmat,matname);
+		 ielmat,matname,NULL);
     }
 
     /* invert nactdof */
@@ -2089,6 +2090,7 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
            explicit no contact elements are generated) */
       
     if((icascade>0)||((ncont!=0)&&(*iexpl<=1))){
+      ccx_gpu_finish_graph(&gpu_graph,gpu_session);
       ++gpu_pattern_generation;
       remastruct(ipompc,&coefmpc,&nodempc,nmpc,
 		 &mpcfree,nodeboun,ndirboun,nboun,ikmpc,ilmpc,ikboun,ilboun,
@@ -2098,7 +2100,7 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
 		 &adb,&aub,ithermal,iperturb,mass,mi,iexpl,mortar,
 		 typeboun,&cv,&cvini,&iit,network,itiefac,&ne0,&nkon0,
 		 nintpoint,islavsurf,pmastsurf,tieset,ntie,&num_cpus,
-		 ielmat,matname);
+		 ielmat,matname, &gpu_graph);
     }
 
     /* invert nactdof (not for dynamic explicit calculations) */
@@ -2462,6 +2464,7 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
 	
 	if((icascade>0)||(ncont!=0)){
 	  if((*mortar!=1)||(kchdep==1)){
+	    ccx_gpu_finish_graph(&gpu_graph,gpu_session);
 	    ++gpu_pattern_generation;
 	    remastruct(ipompc,&coefmpc,&nodempc,nmpc,
 		       &mpcfree,nodeboun,ndirboun,nboun,ikmpc,ilmpc,ikboun,
@@ -2471,7 +2474,7 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
 		       &adb,&aub,ithermal,iperturb,mass,mi,iexpl,mortar,
 		       typeboun,&cv,&cvini,&iit,network,itiefac,&ne0,&nkon0,
 		       nintpoint,islavsurf,pmastsurf,tieset,ntie,&num_cpus,
-		       ielmat,matname);
+		       ielmat,matname, &gpu_graph);
 	  }
 
 	  /* invert nactdof */
@@ -2593,7 +2596,7 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
             .material_data=elcon, .mpc_coefficients=coefmpc, .slave_points=pslavsurf,
             .master_points=pmastsurf, .spring_area=springarea,
             .rhs=b, .solution=gpu_solution, .pattern_generation=gpu_pattern_generation,
-            .host_threads=num_cpus, .session=&gpu_session};
+            .host_threads=num_cpus, .session=&gpu_session, .device_graph=gpu_graph};
           int gpu_status=ccx_gpu_try_static(&gpu_input);
           if(gpu_status){
             if(gpu_status>1 || getenv("CCX_GPU_ASSEMBLY_VERBOSE"))
@@ -2612,6 +2615,7 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
 
         if(!gpu_solution){
           ccx_gpu_finish_static(&gpu_session);
+          ccx_gpu_finish_graph(&gpu_graph,NULL);
           NNEW(ad,double,neq[1]);
           NNEW(au,double,nzs[1]);
 
@@ -2814,6 +2818,7 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
 	  if(uncoupled){SFREE(iruc);}
 	
 	  ccx_gpu_finish_static(&gpu_session);
+	  ccx_gpu_finish_graph(&gpu_graph,NULL);
 	  return;
 	
 	}else{
@@ -4455,5 +4460,6 @@ void nonlingeo(double **cop,ITG *nk,ITG **konp,ITG **ipkonp,char **lakonp,
   SFREE(iponoel);if(nramp>=0){SFREE(inoel);}
   
   ccx_gpu_finish_static(&gpu_session);
+  ccx_gpu_finish_graph(&gpu_graph,NULL);
   return;
 }

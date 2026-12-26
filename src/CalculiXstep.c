@@ -1347,7 +1347,7 @@ void CalculiXstep(int argc,char argv[][133],ITG **nelemloadp,double **xloadp,
 		 nodempc,&nmpc,nactdof,icol,jq,&mast1,&irow,&isolver,neq,
 		 ikmpc,ilmpc,ipointer,nzs,&nmethodl,ithermal,
 		 ikboun,ilboun,iperturb,mi,&mortar,typeboun,labmpc,
-		 &iit,&icascade,&network,&iexpl,ielmat,matname);
+		 &iit,&icascade,&network,&iexpl,ielmat,matname,NULL,0);
       }
       else{neq[0]=1;neq[1]=1;neq[2]=1;}
     }

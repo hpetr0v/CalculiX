@@ -3060,7 +3060,7 @@ void mastruct(ITG *nk,ITG *kon,ITG *ipkon,char *lakon,ITG *ne,
               ITG *ithermal,ITG *ikboun,ITG *ilboun,ITG *iperturb,
               ITG *mi,ITG *mortar,char *typeboun,char *labmpc,
               ITG *iit,ITG *icascade,ITG *network,ITG *iexpl,ITG *ielmat,
-	      char *matname);
+	      char *matname, void **device_graph, ITG mpc_capacity);
 
 void mastructcmatrix(ITG *icolc,ITG *jqc,ITG **mast1p,ITG **irowcp,
 		     ITG *ipointer,ITG *nzsc,ITG *ndesibou,ITG *nodedesibou,
@@ -4003,7 +4003,7 @@ void remastruct(ITG *ipompc,double **coefmpcp,ITG **nodempcp,ITG *nmpc,
 		char *typeboun,double **cvp,double **cvinip,ITG *iit,
 		ITG *network,ITG *itiefac,ITG *ne0,ITG *nkon0,ITG *nintpoint,
 		ITG *islavsurf,double *pmastsurf,char*tieset,ITG *ntie,
-		ITG *num_cpus,ITG *ielmat,char *matname);
+		ITG *num_cpus,ITG *ielmat,char *matname, void **device_graph);
 
 void remastructar(ITG *ipompc,double **coefmpcp,ITG **nodempcp,ITG *nmpc,
 		  ITG *mpcfree,ITG *nodeboun,ITG *ndirboun,ITG *nboun,
